@@ -4,6 +4,7 @@ import { controlModel, graphModel, quotaId, topologyTasks } from './control.js';
 import { createTopology3D, centreShift } from './topology3d.js';
 import { SPACE, PHASE, phaseOf, progressOf, skyShadows } from './topology-theme.js';
 import { optionsHtml, keepStoredOption } from './select-options.js';
+import { changes } from './edits.js';
 import { BOARD_COLUMNS, cardsOfColumn, cardTitleHtml, dialogTitleHtml, dropStatus, isQueueHoldOnly, onHold, queueBadge, reworkBadgeHtml, withReviewerFixes } from './board.js';
 import { fmtMinutes, fmtWholeDollars, formatPrTick, prsStacks, seriesColor } from './format.js';
 
@@ -188,14 +189,19 @@ function agentControlsHtml(t) {
 async function agentAction(act, id, opts = {}) {
   if (act === 'log') return openLog(runsByTask.get(id), tasks.find((t) => t.id === id));
   if (act === 'stop' && !confirmStop()) return;
-  if (act === 'start' && dialog.open && editingId === id) {
+  if (act === 'start') {
+    if (!dialog.open || editingId !== id || form.inert || !form.reportValidity()) return;
+    form.inert = true;
     $('#form-error').textContent = '';
     $('#start-override').hidden = true;
   }
   // Spelled out per action, so test/drain.test.js can check each one against the API's route list.
   const call = {
     run: () => api('POST', `/tasks/${id}/run`, {}),
-    start: () => api('POST', `/tasks/${id}/start`, opts.overrideHold ? { overrideHold: true } : {}),
+    start: async () => {
+      await saveEdits(true);
+      return api('POST', `/tasks/${id}/start`, { ...opts, expected: { ...originalTask, status: 'todo' } });
+    },
     verify: () => api('POST', `/tasks/${id}/verify`, {}),
     review: () => api('POST', `/tasks/${id}/review`, {}),
     stop: () => api('POST', `/tasks/${id}/stop`, {}),
@@ -218,6 +224,8 @@ async function agentAction(act, id, opts = {}) {
     } else {
       showToast(`${act}: ${err.message}`);
     }
+  } finally {
+    if (act === 'start') form.inert = false;
   }
 }
 // A Stop is not undone by anything: say so in the button's own place instead of a browser dialog (which would block the page).
@@ -417,7 +425,7 @@ board.addEventListener('drop', async (e) => {
   const status = task && dropStatus(task, BOARD_COLUMNS.find((c) => c.key === col.dataset.col));
   if (status) {
     try {
-      await api('PATCH', `/tasks/${id}`, { status });
+      await api('PATCH', `/tasks/${id}`, { status, expected: { status: task.status } });
     } catch (err) {
       showToast(err.message);
     }
@@ -948,6 +956,27 @@ function buildForm() {
 
 const NEW_TASK_DEFAULTS = { priority: 'normal', verificationModel: 'claude-opus-5-5', verificationEffort: 'medium', prModel: 'claude-opus-5-5' };
 const FORM_FIELDS =['title', 'repository', 'priority', 'description', ...ROLES.flatMap(([r]) => [`${r}Model`, `${r}Effort`])];
+const taskValues = () => Object.fromEntries(FORM_FIELDS.map(f => [f, form[f].value]));
+let originalTask, initialValues;
+
+function updateStartLabel() {
+  $('#start-task').textContent = Object.keys(changes(initialValues, taskValues())).length ? '▶ Save & Start' : '▶ Start';
+}
+form.addEventListener('input', updateStartLabel);
+
+async function saveEdits(starting) {
+  const values = taskValues();
+  const patch = changes(initialValues, values);
+  if (!Object.keys(patch).length) return;
+  // A normal save can merge independent edits. Start needs the whole visible task to match.
+  const expected = starting ? { ...originalTask, status: 'todo' }
+    : Object.fromEntries(Object.keys(patch).map(key => [key, originalTask[key]]));
+  await api('PATCH', `/tasks/${editingId}`, { ...patch, expected });
+  originalTask = { ...originalTask, ...patch };
+  initialValues = values;
+  updateStartLabel();
+  if (starting) showToast('Changes saved');
+}
 
 function openDialog(task) {
   editingId = task?.id ?? null;
@@ -959,6 +988,9 @@ function openDialog(task) {
     if (form[f].tagName === 'SELECT') keepStoredOption(form[f], v, (x) => new Option(x, x));
     form[f].value = v;
   }
+  originalTask = Object.fromEntries(FORM_FIELDS.map(f => [f, task?.[f] ?? '']));
+  initialValues = taskValues();
+  updateStartLabel();
   deleteBtn.hidden = !task;
   $('#start-task').hidden = !meta.runnerEnabled || task?.status !== 'todo';
   $('#start-override').hidden = true;
@@ -972,13 +1004,16 @@ function openDialog(task) {
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const body = Object.fromEntries(FORM_FIELDS.map((f) => [f, form[f].value]));
+  if (form.inert) return;
+  form.inert = true;
   try {
-    await (editingId ? api('PATCH', `/tasks/${editingId}`, body) : api('POST', '/tasks', body));
+    await (editingId ? saveEdits(false) : api('POST', '/tasks', taskValues()));
     dialog.close();
     await load();
   } catch (err) {
     $('#form-error').textContent = err.message;
+  } finally {
+    form.inert = false;
   }
 });
 
@@ -1006,6 +1041,7 @@ function showToast(message) {
 // ---------- Settings page (#setting): one tab per section, plus the API docs ----------
 
 const settingsForm = $('#settings-form');
+let initialSettings;
 
 // One block per repository; a stored one has its name read-only. Removing a stored one is remembered until Save.
 const GATE_NAMES = ['quick', 'fast', 'full', 'build', 'e2e'];
@@ -1062,6 +1098,20 @@ $('#setting-tabs').addEventListener('click', (e) => {
 
 // Fills the form from the stored settings: on entering #setting and on Undo changes.
 async function fillSettings() {
+  settingsForm.inert = true;
+  try {
+    await populateSettings();
+    initialSettings = readSettingsForm();
+  } catch (err) {
+    initialSettings = null;
+    $('#settings-error').textContent = `Could not load settings. Use Undo changes to retry. ${err.message}`;
+  } finally {
+    settingsForm.inert = false;
+    settingsForm.querySelector('[type=submit]').disabled = !initialSettings;
+  }
+}
+
+async function populateSettings() {
   settings = await api('GET', '/settings');
   $('#settings-error').textContent = '';
   removedRepos = new Set();
@@ -1087,7 +1137,7 @@ async function fillSettings() {
       </div>
     </div>`;
   }).join('');
-  loadAgentSettings();
+  await loadAgentSettings();
 }
 
 // Scheduler, claim conditions and phone links: their own endpoints, saved with the rest of Settings.
@@ -1135,7 +1185,7 @@ async function loadAgentSettings() {
         <option value="oldest"${claim.order === 'oldest' ? ' selected' : ''}>Oldest first</option></select>`)}
       ${settingRow('Minimum priority', 'Drain claims Todo cards at this priority or higher.', `<select name="claim-minPriority">
         <option value="">Any priority</option>
-        ${['critical', 'high', 'normal'].map((priority) => `<option value="${priority}"${claim.minPriority === priority ? ' selected' : ''}>${priority}</option>`).join('')}</select>`)}
+        ${meta.priorities.map((priority) => `<option value="${priority}"${claim.minPriority === priority ? ' selected' : ''}>${priority}</option>`).join('')}</select>`)}
       ${settingRow('Only these repositories', 'Drain claims cards of these repositories only (owner/repo, comma separated). Blank = every repository with a profile.',
         `<input name="claim-repositories" placeholder="All with a profile" value="${esc((claim.repositories ?? []).join(', '))}">`)}
       ${CLAIM_FIELDS.map(([k, label, attrs, desc]) => settingRow(label, desc, `<input type="number" name="claim-${k}" ${attrs} placeholder="Off" value="${claim[k] ?? ''}">`)).join('')}
@@ -1144,8 +1194,8 @@ async function loadAgentSettings() {
         <option value="false"${claim.claimNew === false ? ' selected' : ''}>Finish running work only</option></select>`)}
       ${settingRow('Claims left', 'Drain claims at most this many more cards, then finishes running work only. It counts down by itself; blank = unlimited. Saving leaves it alone unless you change this field.',
         `<input type="number" name="claim-claimBudget" min="0" step="1" placeholder="Unlimited" value="${claim.claimBudget ?? ''}" data-orig="${claim.claimBudget ?? ''}">`)}
-      ${settingRow('Agents of one model at once', 'The most Claude, Codex or AGY Gemini agents running together, the same number for each model; keeps one subscription\'s quota from being used up at once.',
-        `<input type="number" name="cap-all" min="0" step="1" placeholder="No cap" value="${FAMILIES_UI.map((f) => claim.familyCaps?.[f]).find((v) => v != null) ?? ''}">`)}
+      ${FAMILIES_UI.map(f => settingRow(`${MODEL_LABELS[f]} agents at once`, 'Blank = no cap. Zero blocks new claims for this family.',
+        `<input type="number" name="cap-${f}" min="0" step="1" placeholder="No cap" value="${claim.familyCaps?.[f] ?? ''}">`)).join('')}
       ${settingRow('Step 4 pass score (0-10)', 'The verifier\'s score a round needs to go on to the PR; below it the card goes back to Implement.',
         `<input type="number" name="claim-passScore" min="0" max="10" step="0.5" required value="${claim.passScore}">`)}
       ${settingRow('Step 4 rounds before HOLD', 'How many verify rounds a card may fail before it stops on HOLD for you.',
@@ -1153,6 +1203,7 @@ async function loadAgentSettings() {
     $('#resource-grid').innerHTML = RESOURCE_FIELDS.map(([k, label, attrs, desc]) => settingRow(label, desc, `<input type="number" name="claim-${k}" ${attrs} placeholder="Off" value="${claim[k] ?? ''}">`)).join('');
   } catch (err) {
     $('#scheduler-grid').innerHTML = `<p class="error">${esc(err.message)}</p>`;
+    throw err;
   }
 }
 
@@ -1177,15 +1228,14 @@ $('#phone-rotate').addEventListener('click', async () => {
   }
 });
 
-async function saveAgentSettings() {
+function readAgentSettings() {
+  if (!meta.runnerEnabled) return {};
   const f = settingsForm.elements;
   const numOrNull = (v) => (v === '' ? null : Number(v));
   const jobs = Object.fromEntries(['checkup', 'drain'].filter((n) => f[`job-${n}`]).map((n) => [n, { enabled: f[`job-${n}`].checked, intervalSec: Number(f[`every-${n}`].value) }]));
   if (jobs.drain && f['keep-awake']) jobs.drain.keepAwake = f['keep-awake'].checked;
-  if (Object.keys(jobs).length) await api('PATCH', '/scheduler', jobs);
-  if (!f['claim-order']) return;
   const repos = f['claim-repositories'].value.split(',').map((s) => s.trim()).filter(Boolean);
-  await api('PATCH', '/claim-conditions', {
+  const claimConditions = {
     order: f['claim-order'].value,
     minPriority: f['claim-minPriority'].value || null,
     repositories: repos.length ? repos : null,
@@ -1193,11 +1243,12 @@ async function saveAgentSettings() {
     ...Object.fromEntries(CLAIM_FIELDS.slice(1).map(([k]) => [k, numOrNull(f[`claim-${k}`].value)])),
     claimNew: f['claim-claimNew'].value === 'true',
     ...(f['claim-claimBudget'].value !== f['claim-claimBudget'].dataset.orig && { claimBudget: numOrNull(f['claim-claimBudget'].value) }),
-    familyCaps: Object.fromEntries(FAMILIES_UI.map((fam) => [fam, numOrNull(f['cap-all'].value)])),
+    familyCaps: Object.fromEntries(FAMILIES_UI.map((fam) => [fam, numOrNull(f[`cap-${fam}`].value)])),
     passScore: Number(f['claim-passScore'].value),
     maxRounds: Number(f['claim-maxRounds'].value),
     ...Object.fromEntries(RESOURCE_FIELDS.map(([k]) => [k, numOrNull(f[`claim-${k}`].value)])),
-  });
+  };
+  return { scheduler: jobs, claimConditions };
 }
 
 $('#scheduler-grid').addEventListener('click', async (e) => {
@@ -1225,8 +1276,7 @@ $('#dry-run').addEventListener('click', async () => {
   }
   out.hidden = false;
 });
-settingsForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
+function readSettingsForm() {
   const numOrNull = (v) => (v === '' ? null : Number(v));
   const limits = Object.fromEntries(Object.keys(settings.limits).map((state) => [state, numOrNull(settingsForm.elements[state].value)]));
   const models = Object.fromEntries(Object.keys(settings.models).map((model) => [model, settingsForm.elements[`model-${model}`].checked]));
@@ -1238,14 +1288,24 @@ settingsForm.addEventListener('submit', async (e) => {
     const gates = Object.fromEntries(GATE_NAMES.map((g) => [g, val(`[data-g=${g}]`)]).filter(([, command]) => command));
     repositories[val('[data-f=name]')] = { path: val('[data-f=path]'), gates, ciPath: val('[data-f=ciPath]') || null, envFile: val('[data-f=envFile]') || null, migrate: val('[data-f=migrate]') || null };
   }
+  return { limits, models, authModes, queueLimit, repositories, ...readAgentSettings() };
+}
+
+settingsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (settingsForm.inert || !initialSettings) return;
+  const patch = changes(initialSettings, readSettingsForm());
+  if (!Object.keys(patch).length) return showToast('No changes');
+  settingsForm.inert = true;
   try {
-    await api('PATCH', '/settings', { limits, models, authModes, queueLimit, repositories });
-    await saveAgentSettings();
+    await api('PATCH', '/settings', patch);
     showToast('Settings saved');
     loadRunner();
     await fillSettings();
   } catch (err) {
     $('#settings-error').textContent = err.message;
+  } finally {
+    settingsForm.inert = false;
   }
 });
 $('#cancel-settings').addEventListener('click', fillSettings);
@@ -1255,12 +1315,13 @@ board.addEventListener('click', (e) => { if (e.target.closest('[data-new-task]')
 $('#close-dialog').addEventListener('click', () => dialog.close());
 $('#cancel-dialog').addEventListener('click', () => dialog.close());
 dialog.addEventListener('close', () => { editingId = null; stopLog(); });
+dialog.addEventListener('cancel', e => { if (form.inert) e.preventDefault(); });
 // A click on the backdrop lands on the <dialog> itself, outside its box. Clicks inside bubble up with another target and are
 // ignored even if the box has since shrunk away from the pointer (switching to the shorter Log tab re-centres the dialog).
 dialog.addEventListener('click', (e) => {
   if (e.target !== dialog) return;
   const r = dialog.getBoundingClientRect();
-  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
+  if (!form.inert && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dialog.close();
 });
 
 // ---------- Dialog: run detail (right) ----------
@@ -1913,6 +1974,7 @@ $('#drain-form').addEventListener('submit', async (e) => {
     await api('PATCH', '/scheduler', { drain: { enabled: enableDrain } });
     const checkbox = settingsForm.elements['job-drain'];
     if (checkbox) checkbox.checked = enableDrain;
+    if (initialSettings?.scheduler) initialSettings.scheduler.drain.enabled = enableDrain;
     await loadRunner();
     drainDialog.close();
   } catch (err) {
