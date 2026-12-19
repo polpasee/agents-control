@@ -124,6 +124,9 @@ test('a remote branch still on origin after the DELETE is a failed step', () => 
 });
 
 test('a main checkout with its own commit and uncommitted changes is rebased onto origin, not left diverged', () => {
+  // cleanupMerged runs Git outside the test helper, so the rebase needs a local committer.
+  git(repo, 'config', '--local', 'user.name', 'Test User');
+  git(repo, 'config', '--local', 'user.email', 'dev@example.com');
   const other = join(dir, 'other');
   execFileSync('git', ['clone', '-q', origin, other], { stdio: 'ignore' });
   git(other, 'commit', '-q', '--allow-empty', '-m', 'merged on origin');
