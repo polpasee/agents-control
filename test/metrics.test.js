@@ -464,10 +464,9 @@ test('performance range uses local calendar day for UTC ISO timestamps under any
 });
 
 test('performance range today follows Asia/Bangkok local day when UTC date differs', (t) => {
-  if (Intl.DateTimeFormat().resolvedOptions().timeZone !== 'Asia/Bangkok') {
-    t.skip('requires TZ=Asia/Bangkok');
-    return;
-  }
+  const savedTz = process.env.TZ;
+  process.env.TZ = 'Asia/Bangkok';
+  t.after(() => { if (savedTz === undefined) delete process.env.TZ; else process.env.TZ = savedTz; });
   // 2026-11-21T02:00:00Z is 2026-11-21 09:00 Asia/Bangkok.
   // 2026-11-20T17:00:00Z is 2026-11-21 00:00 Asia/Bangkok (previous UTC date, same BKK date -> in today).
   // 2026-11-20T16:59:59Z is 2026-11-20 23:59:59 Asia/Bangkok (previous BKK date -> excluded).
