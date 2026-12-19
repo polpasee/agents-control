@@ -1,0 +1,16 @@
+{
+  "name": "ct-agents",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24.2" },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "privacy": "node scripts/privacy.mjs",
+    "privacy:install": "git config --local core.hooksPath .privacy-hooks",
+    "test": "node --test test/*.test.js",
+    "ci:fast": "node --check server.js && for f in src/*.js; do node --check \"$f\" || exit 1; done",
+    "ci:full": "npm test"
+  }
+}

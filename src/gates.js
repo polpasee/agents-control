@@ -1,0 +1,147 @@
+// Gate discipline for `ct gate`, `ct ci`, `ct overlap` and `ct push` (bin/ct). No board state here: pure helpers and the
+// machine-wide heavy lock, so they can be tested alone.
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+export const GATE_NAMES = ['quick', 'fast', 'full', 'build', 'e2e'];
+// Run on a committed tree, one at a time on the whole machine, and in the CI clone (ciPath) when the profile has one.
+export const HEAVY = ['full', 'build', 'e2e'];
+// A missing fast/full gate stops the agent (NO-GATE), as TP's ci-fast / full-suite did; a missing quick/build/e2e is skipped.
+export const REQUIRED = ['fast', 'full'];
+
+export const gateCommand = (profile, name) => (profile?.gates?.[name] || '').trim() || null;
+
+// The heavy lock: one heavy suite or push at a time on this machine. A lock whose holder process is gone is taken over.
+export const lockPath = () => process.env.CT_HEAVY_LOCK || join(tmpdir(), 'ct-heavy.lock');
+export const HEAVY_LOCK_OLD_MS = 75 * 60_000; // alert-only threshold
+
+// Read-only check of the heavy lock's age for Check-up / Control Room alerts. Never removes or takes over the lock.
+export function heavyLockAlert(now = Date.now(), dir = lockPath()) {
+  let stat;
+  try { stat = statSync(dir); } catch { return null; }
+  let owner = null;
+  try { owner = JSON.parse(readFileSync(join(dir, 'holder.json'), 'utf8')); } catch { /* torn or missing: fall back to dir mtime */ }
+  const parsed = owner?.at ? Date.parse(owner.at) : NaN;
+  const since = Number.isFinite(parsed) ? parsed : stat.mtimeMs;
+  const ageMs = now - since;
+  if (!(ageMs >= HEAVY_LOCK_OLD_MS)) return null;
+  const ageMinutes = Math.round(ageMs / 60_000);
+  const holder = owner?.what ?? '?';
+  return {
+    kind: 'HEAVY-LOCK-OLD',
+    taskId: null,
+    holder,
+    where: owner?.where ?? null,
+    pid: owner?.pid ?? null,
+    ageMinutes,
+    message: `heavy lock held by ${holder}${owner?.where ? ` (${owner.where})` : ''}${owner?.pid ? ` pid ${owner.pid}` : ''} for ${ageMinutes} min`,
+  };
+}
+
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; } };
+
+function tryLock(dir, holder) {
+  try {
+    mkdirSync(dir);
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    let owner = null;
+    try { owner = JSON.parse(readFileSync(join(dir, 'holder.json'), 'utf8')); } catch { /* being written, or torn: wait */ }
+    if (owner && !alive(owner.pid)) { rmSync(dir, { recursive: true, force: true }); return tryLock(dir, holder); }
+    return owner ?? { what: '?' };
+  }
+  writeFileSync(join(dir, 'holder.json'), JSON.stringify({ pid: process.pid, ...holder, at: new Date().toISOString() }));
+  return null;
+}
+
+// Waits for the lock (HEAVY-WAIT lines on `log`), at most `waitMs`, then goes on without it, as TP did. Returns release().
+export async function heavyLock(holder, { log = console.log, pollMs = Number(process.env.CT_HEAVY_POLL_MS || 30000), waitMs = Number(process.env.CT_HEAVY_WAIT_MS || 45 * 60000) } = {}) {
+  const dir = lockPath();
+  const begin = Date.now();
+  let other = tryLock(dir, holder);
+  if (other) log(`HEAVY-WAIT ${other.what ?? '?'} running in ${other.where ?? '?'}`);
+  while (other) {
+    if (Date.now() - begin >= waitMs) {
+      log(`HEAVY-WAIT TIMEOUT after ${Math.round((Date.now() - begin) / 1000)} s: going on`);
+      return () => {};
+    }
+    await sleep(pollMs);
+    other = tryLock(dir, holder);
+    if (!other) log(`HEAVY-WAIT END after ${Math.round((Date.now() - begin) / 1000)} s`);
+  }
+  // process.exit (ct's fail) skips finally blocks: the exit hook frees the lock then too.
+  const release = () => { process.off('exit', release); rmSync(dir, { recursive: true, force: true }); };
+  process.once('exit', release);
+  return release;
+}
+
+// One statusCheckRollup item: ok | pending | failed | null (a shape we do not know).
+export function checkState(c) {
+  if (c.__typename === 'StatusContext') return { SUCCESS: 'ok', PENDING: 'pending', EXPECTED: 'pending', FAILURE: 'failed', ERROR: 'failed' }[c.state] ?? null;
+  if (!c.status) return null;
+  if (c.status !== 'COMPLETED') return 'pending';
+  if (!c.conclusion) return null;
+  return ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(c.conclusion) ? 'ok' : 'failed';
+}
+
+export const BILLING = 'The job was not started because recent account payments have failed or your spending limit needs to be increased';
+
+// A failed check is billing-blocked when every `failure` annotation is GitHub's billing sentence (the whole sentence:
+// a real test may print the word). annotations = null when they could not be read.
+export function failedVerdict(c, annotations) {
+  if (c.__typename === 'StatusContext') return 'red';
+  if (!Array.isArray(annotations)) return null;
+  const failures = annotations.filter((n) => n?.annotation_level === 'failure');
+  return failures.length && failures.every((n) => String(n.message).startsWith(BILLING)) ? 'billing' : 'red';
+}
+
+// The PR's checks -> { result: GREEN | BILLING | PENDING | RED | UNKNOWN, names }. Zero checks is UNKNOWN, never a pass;
+// a mix of billing and real failures is RED. annotationsOf(check) gives the check's annotations or null.
+export function ciVerdict(checks, annotationsOf) {
+  if (!Array.isArray(checks) || !checks.length) return { result: 'UNKNOWN', names: ['no checks reported'] };
+  const groups = { pending: [], billing: [], red: [], unknown: [] };
+  for (const c of checks) {
+    const name = c.name || c.context || '?';
+    const state = checkState(c);
+    if (state === 'pending') groups.pending.push(name);
+    else if (state === 'failed') {
+      const v = failedVerdict(c, annotationsOf(c));
+      (v ? groups[v] : groups.unknown).push(v ? name : `${name}: annotations unreadable`);
+    } else if (state === null) groups.unknown.push(`${name}: unknown state`);
+  }
+  for (const [key, result] of [['red', 'RED'], ['unknown', 'UNKNOWN'], ['pending', 'PENDING'], ['billing', 'BILLING']]) {
+    if (groups[key].length) return { result, names: groups[key] };
+  }
+  return { result: 'GREEN', names: [] };
+}
+
+// The billing-blocked fallback merge gate: the board recorded passing, clean fast and full gates and a passing build or e2e
+// gate on `sha`. A profile with neither build nor e2e set needs fast and full only.
+export function localGatesPass(gates, sha, profile) {
+  const ok = (name) => gates?.[name]?.head === sha && gates[name].exit === 0 && !gates[name].dirty;
+  const second = ['build', 'e2e'].filter((n) => gateCommand(profile, n));
+  const missing = [...['fast', 'full'].filter((n) => !ok(n)), ...(second.length && !second.some(ok) ? [second.join(' or ')] : [])];
+  return { ok: missing.length === 0, missing };
+}
+
+// A gate that passed cleanly with the same command on this exact tree need not run again (a rebase onto an unmoved
+// main, or an empty commit, keeps the tree): the stored record, or null. No tree read is never a hit.
+const SHA40 = /^[0-9a-f]{40}$/;
+export function reusableGate(record, tree, command) {
+  const hit = record && SHA40.test(tree ?? '') && record.tree === tree && record.exit === 0 && !record.dirty && record.command === command;
+  return hit ? record : null;
+}
+
+// fast + full run everything a repository's pre-push hook runs (e.g. tsc, lint, migrations, typecheck:tests, unit),
+// so once both passed on this very HEAD, ct push may skip the hook and the heavy lock it needs.
+export const hookCovered = (gates, head) => ['fast', 'full'].every((n) => gates?.[n]?.head === head && gates[n].exit === 0 && !gates[n].dirty);
+
+// This branch's changed files against every other open PR's: [{ number, branch, shared }].
+export function overlap(mine, prs, branch) {
+  const set = new Set(mine);
+  return prs.filter((p) => p.headRefName !== branch)
+    .map((p) => ({ number: p.number, branch: p.headRefName, shared: (p.files ?? []).map((f) => f.path).filter((f) => set.has(f)).sort() }))
+    .filter((p) => p.shared.length);
+}

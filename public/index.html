@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agents Control</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="8"/><line x1="6" y1="6" x2="18" y2="18"/>
+          <circle cx="6" cy="6" r="3.2" stroke="none"/><circle cx="18" cy="8" r="3.2" stroke="none"/><circle cx="18" cy="18" r="3.2" stroke="none"/>
+        </svg>
+      </div>
+      <div>
+        <div class="eyebrow">Agent control plane</div>
+        <h1>Agents Control</h1>
+      </div>
+    </div>
+    <nav class="tabs">
+      <a class="tab" href="#kanban" data-view="kanban">Kanban</a>
+      <a class="tab" href="#control" data-view="control">Control Room</a>
+      <a class="tab" href="#performance" data-view="performance">Performance</a>
+      <a class="tab" href="#setting" data-view="setting">Setting</a>
+    </nav>
+  </header>
+
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <div class="cr-timers" id="cr-timers" title="The board's timers"></div>
+    </div>
+    <section class="usage-wrap">
+      <div class="eyebrow usage-title">Token Checkup <span id="usage-checked"></span></div>
+      <div class="usage" id="usage"></div>
+    </section>
+  </div>
+
+  <main id="view-kanban">
+    <div class="board" id="board"></div>
+  </main>
+
+  <main id="view-control" class="control" hidden>
+    <div class="cr-graph-wrap">
+      <div class="cr-topo">
+        <div class="cr-topo-card" id="cr-topo-card">
+          <div class="cr-sky" id="cr-sky" aria-hidden="true"><i></i><i></i><i></i><b class="meteor"></b><b class="meteor m2"></b></div>
+          <h3 class="cr-topo-title">Topology<span class="cr-live-pill" id="cr-live-pill" hidden>Live</span></h3>
+          <div class="cr-stats" id="cr-stats"></div>
+          <div class="cr-views" id="cr-views"></div>
+          <div class="cr-graph" id="cr-graph"></div>
+          <canvas class="cr-3d" id="cr-3d" hidden aria-label="3D topology: the board, its cards, their agents, sub-agents and tools"></canvas>
+          <div class="cr-tip" id="cr-tip" hidden></div>
+          <div class="cr-focus" id="cr-focus" aria-label="Focus a card"></div>
+          <div class="cr-foot">
+            <div class="cr-legend" id="cr-legend" aria-hidden="true">
+              <span><i style="--c:#7dd3fc"></i>Implement</span><span><i style="--c:#fbbf24"></i>Verify</span><span><i style="--c:#22d3ee"></i>Agent</span>
+              <span><i style="--c:#e2e8f0"></i>Subagent</span><span><i style="--c:#b7f34a"></i>Tool</span><span><i class="queued"></i>Queued</span>
+            </div>
+            <div class="cr-hint" id="cr-hint" hidden>drag to turn · scroll to zoom · double-click to reset · click a card or an agent</div>
+          </div>
+        </div>
+        <section class="cr-panel cr-live-log" id="cr-live-log" aria-labelledby="cr-live-title" hidden>
+          <h3 id="cr-live-title">Log events</h3>
+          <div class="cr-live-wait" id="cr-live-wait"></div>
+          <div class="term" id="cr-live-lines"></div>
+        </section>
+      </div>
+      <div class="cr-side">
+        <section class="cr-panel cr-checkup" id="cr-checkup" aria-label="Check-up parameters"></section>
+      </div>
+    </div>
+    <div class="cr-bottom">
+      <section class="cr-panel"><h3>Run log</h3><div id="cr-log"></div></section>
+      <section class="cr-panel"><h3>Dispatch</h3><div id="cr-queue"></div></section>
+      <section class="cr-panel"><h3>Output</h3><div id="cr-output"></div></section>
+    </div>
+  </main>
+
+  <main id="view-performance" class="perf" hidden>
+    <nav class="tabs range-tabs" id="perf-range" aria-label="Performance range">
+      <button type="button" class="tab" data-range="today">Today</button>
+      <button type="button" class="tab" data-range="week">Week</button>
+      <button type="button" class="tab" data-range="month" aria-current="true">Month</button>
+      <button type="button" class="tab" data-range="quarter">Quarter</button>
+      <button type="button" class="tab" data-range="all">All</button>
+    </nav>
+    <div class="perf-kpis" id="perf-kpis"></div>
+    <div class="perf-row">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="eyebrow">Performance</div>
+          <div class="panel-title">Coding score by cost per task</div>
+        </div>
+        <div class="chart" id="perf-chart"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head panel-head-badge">
+          <div>
+            <div class="eyebrow">Performance</div>
+            <div class="panel-title">Merged PRs per day</div>
+          </div>
+          <label class="model-toggle"><input type="checkbox" id="prs-accumulate" checked><span>Accumulate</span></label>
+        </div>
+        <div class="chart" id="prs-chart"></div>
+      </section>
+    </div>
+    <div class="perf-row perf-trends">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="eyebrow">Performance</div>
+          <div class="panel-title">Review rounds per card</div>
+        </div>
+        <div class="chart" id="trend-rounds"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <div class="eyebrow">Performance</div>
+          <div class="panel-title">Average time per step</div>
+        </div>
+        <div class="chart" id="trend-steps"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <div class="eyebrow">Performance</div>
+          <div class="panel-title">Wait and total time</div>
+        </div>
+        <div class="chart" id="trend-waits"></div>
+      </section>
+    </div>
+    <section class="panel">
+      <div class="panel-head">
+        <div class="eyebrow">Performance</div>
+        <div class="panel-title">PR score by parameter</div>
+      </div>
+      <div class="perf-table-wrap" id="perf-table"></div>
+      <div class="pager" id="perf-pager"></div>
+    </section>
+  </main>
+
+
+  <main id="view-setting" class="perf setting" hidden>
+    <nav class="tabs setting-tabs" id="setting-tabs" aria-label="Settings sections">
+      <button type="button" class="tab" data-stab="limits" aria-current="page">Limits &amp; Models</button>
+      <button type="button" class="tab" data-stab="repos">Repositories</button>
+      <button type="button" class="tab" data-stab="scheduler">Scheduler</button>
+      <button type="button" class="tab" data-stab="api">API</button>
+    </nav>
+    <form id="settings-form" class="panel">
+       <div class="pane" data-stab="limits">
+        <div class="pane-label">Tasks at a time</div>
+        <p class="hint">How many tasks each state can hold; Steps 1-3 share one limit. Leave a state blank for no limit. A full state refuses
+          new tasks, from agents and from dragging alike; tasks already in it stay.</p>
+        <div id="limit-grid"></div>
+        <div class="pane-label">Models</div>
+        <p class="hint">Switch a model off to hide its Token Checkup and stop checking its quota.</p>
+        <div id="model-grid"></div>
+       </div>
+       <div class="pane" data-stab="repos" hidden>
+        <div class="pane-label">Repositories</div>
+        <p class="hint">What an automation needs to work on a repository named on a card: the local checkout, the gate commands (run at the worktree root),
+          an optional CI clone, an env file to copy into each new worktree and a migrate command. Leave a gate blank to skip it.</p>
+        <nav class="tabs repo-tabs" id="repo-tabs" aria-label="Repositories"></nav>
+        <div id="repo-list"></div>
+       </div>
+       <div class="pane" data-stab="scheduler" hidden>
+        <p class="hint" id="board-only" hidden>Board only. To run agents and scheduled jobs, restart with CT_ENABLE_RUNNER=1 on a trusted machine. Agents bypass approvals and can push and merge code.</p>
+        <div id="automation-fields">
+        <div class="pane-label">Scheduler</div>
+        <p class="hint">The board's own timers. Check-up heartbeats running agents, ends runs whose process is gone and flags stalled agents and stale PRs. Drain starts PR reviews and
+          claims Todo cards under the claim conditions below. A job switched off stays off after a restart.</p>
+        <div id="scheduler-grid"></div>
+        <div class="pane-label">Claim conditions (Drain)</div>
+        <p class="hint">HOLD / needs-input cards and cards whose repository has no profile are never claimed. Leave a number blank to switch that check off.</p>
+        <div id="claim-grid"></div>
+        <button type="button" class="btn" id="dry-run">What would Drain start now?</button>
+        <pre class="dry-run" id="dry-run-result" hidden></pre>
+        <div class="pane-label">Resource limits</div>
+        <p class="hint">Applied to each agent the board starts from now on, and to the tests and builds it runs. Leave a field blank to switch that limit off.</p>
+        <div id="resource-grid"></div>
+        </div>
+        <div class="pane-label">Phone access</div>
+        <p class="hint" id="phone-hint">Available on the server machine when HTTPS phone access is configured. See README for setup.</p>
+        <div id="phone-actions" hidden>
+          <button class="btn" type="button" id="phone-issue">Generate links</button>
+          <button class="btn" type="button" id="phone-rotate">Revoke access</button>
+        </div>
+        <div id="phone-links" class="phone-links" aria-live="polite"></div>
+       </div>
+      
+      <div class="dialog-foot">
+        <span class="error" id="settings-error"></span>
+        <button type="button" class="btn" id="cancel-settings">Undo changes</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+    <div class="setting-api docs" data-stab="api" hidden>
+    <section class="panel">
+      <div class="panel-head panel-head-badge">
+        <div>
+          <div class="eyebrow">Workflow</div>
+          <div class="panel-title">Kanban board</div>
+        </div>
+        <span class="badge">7 states · 4 columns</span>
+      </div>
+      <div class="doc-body">
+        <p>A task moves through Todo → Step 1 Explore → Step 2 Plan → Step 3 Implement → Step 4 Verification
+          → Step 5 PR / Merge → Completed. The board shows five columns: Todo, In Coding Progress (Explore, Plan,
+          Implement), Verification, PR / Merge and Completed; a card in a merged column has a badge
+          with its state. Dragging a card onto In Coding Progress moves it to <code>explore</code>, onto Verification to
+          <code>verify</code>, onto PR / Merge to <code>pr</code>. Agents move the card and report every run they make, so the board can show
+          tokens, cost and time per step. API calls use the state id, not the column label.</p>
+      </div>
+      <div class="perf-table-wrap">
+        <table class="perf-table doc-table">
+          <thead><tr><th>State id</th><th>State · board column</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>todo</code></td><td>Todo</td><td>Waiting to start. New tasks start here unless you send another <code>status</code>.</td></tr>
+            <tr><td><code>explore</code></td><td>Step 1 · Explore · In Coding Progress</td><td>The agent reads the code and gathers context.</td></tr>
+            <tr><td><code>plan</code></td><td>Step 2 · Plan · In Coding Progress</td><td>The agent writes the plan.</td></tr>
+            <tr><td><code>implement</code></td><td>Step 3 · Implement · In Coding Progress</td><td>Coding agents make the change. Rework after a failed review comes back here as round 2, 3, …</td></tr>
+            <tr><td><code>verify</code></td><td>Step 4 · Verification</td><td>A reviewer checks the work and reports a 0–10 score for the round. Performance uses the lowest round score.</td></tr>
+            <tr><td><code>pr</code></td><td>Step 5 · PR / Merge</td><td>The PR is open or being merged.</td></tr>
+            <tr><td><code>done</code></td><td>Completed</td><td>Finished. Its time is the completed time on the Performance tab.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="doc-body">
+        <h3>Quickstart for agents</h3>
+        <p>Every endpoint, the agent controls included (run, stop, pause, resume, review, the live log, scheduler, claim conditions,
+          dry-run), is listed in <a href="/api/openapi.json" target="_blank"><code>/api/openapi.json</code></a> (OpenAPI 3.1).
+          Agents the board starts report with <code>bin/ct</code>.</p>
+        <p><code>GET /api/runner</code> includes <code>load</code>, the board host's 1-minute load average, <code>freeDiskGb</code>, the free disk space in GB, and
+          <code>maxLoad</code>, the current Max 1-min load setting (<code>null</code> when off). Drain reports
+          <code>LOAD-HIGH</code> when the load exceeds this limit. When there is no runner, the response is <code>{ "enabled": false }</code>.</p>
+        <p>Set <code>AGENTS_CONTROL_URL</code> to the origin serving this page. Local HTTP uses loopback trust. For remote HTTPS requests, send
+          <code>Authorization: Bearer &lt;token&gt;</code> with a token from the local <code>GET /api/auth</code> response. Each block can be pasted into the same shell (it needs <code>jq</code>).</p>
+        <ol class="steps-list">
+          <li>Point at the board and create a task. Keep its <code>id</code>.
+            <pre><code>BASE="${AGENTS_CONTROL_URL:-<span class="origin"></span>}/api"
+TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
+  -d '{"title":"Fix login redirect loop","repository":"org/web","priority":"high","codingModel":"codex-sol","codingEffort":"low"}' \
+  | jq -r .id)</code></pre></li>
+          <li>Move the card when a step starts.
+            <pre><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID" -H "Content-Type: application/json" \
+  -d '{"status":"implement"}'</code></pre></li>
+          <li>Report each agent run as it starts. The response is the task; the new run is its last
+            <code>workflowSteps</code> entry, so keep that index. When a step spawns several agents, give each its own
+            <code>sub</code> (shown as Step 3.1, 3.2, …).
+            <pre><code>STEP=$(curl -sS -X POST "$BASE/tasks/$TASK_ID/steps" -H "Content-Type: application/json" \
+  -d '{"step":3,"sub":1,"model":"gpt-6.1-sol","effort":"low"}' \
+  | jq '.workflowSteps | length - 1')</code></pre></li>
+          <li>When the agent finishes, send its end time and tokens. Leave <code>endedAt</code> out while it runs and the
+            board shows it as running.
+            <pre><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID/steps/$STEP" -H "Content-Type: application/json" \
+  -d '{"endedAt":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","inputTokens":1200,"cacheWriteTokens":40000,"cacheReadTokens":2000000,"outputTokens":30000}'</code></pre></li>
+          <li>The reviewer reports Step 4 with a <code>score</code>. If the work goes back for rework, the next
+            Implement and Verification runs use <code>"round":2</code>.
+            <pre><code>curl -sS -X POST "$BASE/tasks/$TASK_ID/steps" -H "Content-Type: application/json" \
+  -d '{"step":4,"model":"claude-opus-5-5","effort":"medium","score":8.5,"endedAt":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}'</code></pre></li>
+          <li>Finish: send the summary and PR facts (they fill the Performance table) and move the card to Completed.
+            <pre><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID" -H "Content-Type: application/json" \
+  -d '{"status":"done","summary":"Fixed the redirect loop; 3 files, tests pass.","pullRequestNumber":42,"workType":"bugfix","filesChanged":3,"additions":40,"deletions":5,"testFilesChanged":1,"hasMigration":false,"hasNewDependency":false}'</code></pre></li>
+        </ol>
+        <h3>Errors</h3>
+        <p>Every error is JSON <code>{"error":"…"}</code>: <code>400</code> invalid input, <code>404</code> unknown task or
+          step index, <code>405</code> method not allowed, <code>403</code> a Host that is not localhost,
+          <code>413</code> a body over 1 MB, <code>415</code> a POST or PATCH without
+          <code>Content-Type: application/json</code>. Unknown fields are ignored.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head panel-head-badge">
+        <div>
+          <div class="eyebrow">Agent integration</div>
+          <div class="panel-title">Task API</div>
+        </div>
+        <span class="badge">18 endpoints</span>
+      </div>
+      <div class="doc-body">
+        <p>Base URL: <code class="origin"></code>. Task responses are the full task JSON plus a derived
+          <code>metrics</code> object (per-step tokens, cost, wall time, bottleneck).</p>
+      </div>
+      <div class="perf-table-wrap">
+        <table class="perf-table doc-table">
+          <thead><tr><th>Method</th><th>Endpoint</th><th>Request</th><th>Response</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td class="method">GET</td><td><code>/api/tasks</code></td><td>—</td>
+              <td><ul><li><code>200</code> Task[]</li></ul></td>
+              <td>Lists tasks on the board. Deleted cards are left out.</td></tr>
+            <tr><td class="method">POST</td><td><code>/api/tasks</code></td>
+              <td><ul>
+                <li>title: string, required, not blank</li>
+                <li>repository?, description?, summary?, workType?: string</li>
+                <li>priority?: "critical" | "high" | "normal" | "low" (default "normal")</li>
+                <li>status?: state id (default "todo")</li>
+                <li>codingModel?, verificationModel?, prModel?: string</li>
+                <li>codingEffort?, verificationEffort?, prEffort?: "" | "low" | "medium" | "high" | "xhigh" | "max"</li>
+                <li>pullRequestNumber?, filesChanged?, additions?, deletions?, testFilesChanged?: integer ≥ 0 or null</li>
+                <li>hasMigration?, hasNewDependency?: boolean or null</li>
+                <li>bypassOverlap?: boolean or null (owner sets it on a critical main-red fix: the card enters pr past an overlap; the limit still caps)</li>
+                <li>reviewerDefects?: integer ≥ 0 or null, in-scope code or test defects the PR Review Agent fixed; a claim clears it</li>
+                <li>prFiles?: list of paths (at most 3000) or null, the PR's changed files; decide pr's queue order (docs-only) and overlap; a claim clears it</li>
+              </ul></td>
+              <td><ul><li><code>201</code> Task</li><li><code>400</code> {"error":"title is required"}</li></ul></td>
+              <td>Creates a task. Its first <code>statusHistory</code> entry is the starting state.</td></tr>
+            <tr><td class="method">GET</td><td><code>/api/tasks/{id}</code></td><td>—</td>
+              <td><ul><li><code>200</code> Task</li><li><code>404</code> {"error":"not found"}</li></ul></td>
+              <td>Reads one task.</td></tr>
+            <tr><td class="method">PATCH</td><td><code>/api/tasks/{id}</code></td>
+              <td><ul><li>Any task field from POST; only the fields sent change</li></ul></td>
+              <td><ul><li><code>200</code> Task</li><li><code>400</code> invalid field</li><li><code>404</code> {"error":"not found"}</li><li><code>409</code> the new status is full (see Settings)</li></ul></td>
+              <td>Edits a task or moves it. A new <code>status</code> is appended to <code>statusHistory</code>; drag and drop on the board uses the same call.</td></tr>
+            <tr><td class="method">DELETE</td><td><code>/api/tasks/{id}</code></td><td>—</td>
+              <td><ul><li><code>204</code> No body</li><li><code>404</code> {"error":"not found"}</li></ul></td>
+              <td>Removes the card from the board. A scored run stays on the Performance tab.</td></tr>
+            <tr><td class="method">POST</td><td><code>/api/tasks/{id}/steps</code></td>
+              <td><ul>
+                <li>step: integer 1–5, required</li>
+                <li>sub?: integer ≥ 1, one per parallel agent in the step</li>
+                <li>round?: integer ≥ 1 (default 1), the rework round</li>
+                <li>model?, effort?: string</li>
+                <li>inputTokens?, cacheWriteTokens?, cacheReadTokens?, outputTokens?: integer ≥ 0 (default 0)</li>
+                <li>startedAt?: ISO 8601 (default now); endedAt?: ISO 8601 or null (default null = running)</li>
+                <li>score?: number 0–10 or null, on Step 4 runs</li>
+              </ul></td>
+              <td><ul><li><code>201</code> Task</li><li><code>400</code> invalid field</li><li><code>404</code> {"error":"not found"}</li></ul></td>
+              <td>Adds one agent run. Its index is <code>workflowSteps.length - 1</code> in the response.</td></tr>
+            <tr><td class="method">PATCH</td><td><code>/api/tasks/{id}/steps/{index}</code></td>
+              <td><ul><li>Any step field from POST; only the fields sent change</li></ul></td>
+              <td><ul><li><code>200</code> Task</li><li><code>400</code> invalid field</li><li><code>404</code> unknown task or index</li></ul></td>
+              <td>Finishes or corrects a run, e.g. <code>endedAt</code>, tokens or <code>score</code>.</td></tr>
+            <tr><td class="method">POST</td><td><code>/api/tasks/claim</code></td>
+              <td><ul>
+                <li>agentId: string, required</li>
+                <li>leaseSeconds?: integer ≥ 1 (default 3600)</li>
+              </ul></td>
+              <td><ul><li><code>200</code> Task, now in <code>explore</code> with <code>claimedBy</code>, <code>leaseUntil</code></li><li><code>204</code> no todo left</li><li><code>400</code> invalid field</li><li><code>409</code> explore is full (see Settings)</li></ul></td>
+              <td>Books the next todo (critical first, then oldest, skipping cards with <code>needsInput</code> set) in one step, so two agents never get the same task. The claim is a lease; renew it with a heartbeat.</td></tr>
+            <tr><td class="method">POST</td><td><code>/api/tasks/{id}/claim</code></td>
+              <td><ul>
+                <li>agentId: string, required</li>
+                <li>leaseSeconds?: integer ≥ 1 (default 3600)</li>
+              </ul></td>
+              <td><ul><li><code>200</code> Task, now in <code>explore</code> with <code>claimedBy</code>, <code>leaseUntil</code></li><li><code>400</code> invalid field</li><li><code>404</code> {"error":"not found"}</li><li><code>409</code> {"error":"Task is not todo or needs input"}, or explore is full</li></ul></td>
+              <td>Books that one todo. Refused while the card is not <code>todo</code> or has <code>needsInput</code> set.</td></tr>
+            <tr><td class="method">POST</td><td><code>/api/tasks/{id}/advance</code></td>
+              <td><ul>
+                <li>agentId: string, required, the claiming agent</li>
+                <li>to?: state or list of states (<code>plan</code>, <code>implement</code>, <code>verify</code>, <code>pr</code>…), where the caller expects the card to go; only checked while a Runner is on</li>
+              </ul></td>
+              <td><ul><li><code>200</code> Task (unchanged when it already is in a <code>to</code> state)</li><li><code>400</code> invalid field, or <code>to</code> not a state</li><li><code>404</code> {"error":"not found"}</li><li><code>409</code> {"error":"Task claim is not active or has no next state"}, or the next state is not in <code>to</code>, or a move into <code>pr</code> by the Runner's card agent (<code>ct:&lt;id8&gt;</code>) without a Verifier PASS as the card's newest run</li></ul></td>
+              <td>The claim's holder asks for the next working state (<code>explore</code> → <code>plan</code> → <code>implement</code> → <code>verify</code> → <code>pr</code>); a full next state queues the card there (<code>queuedAt</code>).</td></tr>
+            <tr><td class="method">POST</td><td><code>/api/tasks/{id}/heartbeat</code></td>
+              <td><ul>
+                <li>agentId: string, required, the claiming agent</li>
+                <li>leaseSeconds?: integer ≥ 1 (default 3600)</li>
+              </ul></td>
+              <td><ul><li><code>200</code> Task</li><li><code>400</code> invalid field</li><li><code>404</code> {"error":"not found"}</li><li><code>409</code> {"error":"Task claim is not active"}</li></ul></td>
+              <td>Extends the lease from now. A lease that runs out sends the card back to <code>todo</code>.</td></tr>
+            <tr><td class="method">POST</td><td><code>/api/tasks/{id}/needs-input</code></td>
+              <td><ul>
+                <li>agentId: string, required, the claiming agent</li>
+                <li>question: string, required, non-empty (whitespace collapsed to one line)</li>
+              </ul></td>
+              <td><ul><li><code>200</code> Task, back in <code>todo</code> with <code>needsInput</code> set</li><li><code>400</code> invalid field</li><li><code>404</code> {"error":"not found"}</li><li><code>409</code> {"error":"Task claim is not active or not in explore, plan, implement or verify"}</li></ul></td>
+              <td>Hands a claimed card in <code>explore</code>, <code>plan</code>, <code>implement</code> or <code>verify</code> back to <code>todo</code>, releases its claim and slot (promoting the next queued card), sets server-owned <code>needsInput</code> (<code>{ question, at, by }</code>) and prepends <code>HOLD — NEED INPUT: &lt;question&gt;</code> to <code>description</code>. While <code>needsInput</code> is set, <code>POST /api/tasks/claim</code> skips the card and <code>POST /api/tasks/{id}/claim</code> refuses it with <code>409</code>. The card is released only when a <code>PATCH</code> of <code>description</code> leaves no line matching the <code>HOLD</code> rule (replacing the <code>HOLD — NEED INPUT</code> line with another <code>HOLD</code> line keeps <code>needsInput</code> set, and moving the card by <code>status</code> alone does not clear <code>needsInput</code>).</td></tr>
+            <tr><td class="method">GET</td><td><code>/api/performance</code></td>
+              <td><ul><li><code>range?</code>: <code>"today"</code> | <code>"week"</code> | <code>"month"</code> | <code>"all"</code> (default <code>"all"</code>)</li></ul></td>
+              <td><ul><li><code>200</code> { rows, series, kpis, trends }</li><li><code>400</code> {"error":"range must be one of today, week, month, all"}</li></ul></td>
+              <td>Every task with at least one scored review round, deleted cards included; a task's score is its lowest round score, shown with <code>reviewerDefects</code> when reported. Optional query param <code>range</code> filters <code>rows</code> (and the derived <code>series</code>, <code>kpis</code> and <code>trends</code>) by each row's <code>completedAt</code> in server local calendar days: <code>today</code> (today's local day), <code>week</code> (last 7 local days, today included), <code>month</code> (last 30 local days, today included), <code>quarter</code> (last 90 local days, today included), or <code>all</code> (default, unfiltered); any other value returns <code>400</code>. <code>rows</code> feed the PR table, newest first. Each row includes <code>verifierFamily</code>, <code>verifierSeries</code>, and <code>verifierEffort</code> from the first agent in the latest Step 4 group. Missing model or effort falls back to the corresponding card verification setting, then to <code>claude-opus-5-5</code> or <code>medium</code>. All three fields are <code>null</code> when the card has no Step 4 record. <code>series</code> holds one point per coder family + effort (mean Implement cost, mean score, count); <code>kpis</code> holds <code>{ best, costPerDay, costPerWeek, costPerMonth }</code> over priced rows (<code>cost != null</code>) using <code>allStepsCost</code> (every step 1–5 across all agents; <code>cost</code> and <code>verifyCost</code> are unchanged): <code>best</code> (<code>{ family, effort, n, mean, avgTotal, perOk }</code> or null) picks the lowest <code>$/ok</code> (<code>Σ total ÷ accepted</code>, <code>score ≥ 8</code>) among pairs with <code>n ≥ 5</code> and at least 1 accepted task (ties → higher mean score), and the spend rates divide total priced spend by local calendar days from the earliest <code>completedAt</code> to today inclusive (<code>× 7</code> week, <code>× 30</code> month; shown in whole dollars on the tile). <code>trends</code> is an ascending array with one entry per local <code>completedAt</code> day that has a done row (<code>done: true</code>) in range: <code>{ day, n, rounds, steps13, step4, step5, queue, todo, total }</code>, each the mean over that day's <code>n</code> done cards; times are minutes: <code>steps13</code> = explore + plan + implement, <code>step4</code> = verify, <code>step5</code> = pr, <code>queue</code> = implementQueued + verifyQueued + prQueued, <code>todo</code> = todo, <code>total</code> = every <code>stateMinutes</code> value; <code>rounds</code> skips rows with <code>rounds == 0</code> (no transcript; <code>null</code> when none).</td></tr>
+            <tr><td class="method">GET</td><td><code>/api/prs-per-day</code></td>
+              <td><ul><li><code>range?</code>: <code>"today"</code> | <code>"week"</code> | <code>"month"</code> | <code>"all"</code> (default <code>"all"</code>)</li></ul></td>
+              <td><ul><li><code>200</code> { checkedAt, from, to, repositories, days, maxPerDay, avgPerDay, errors }</li><li><code>400</code> {"error":"range must be one of today, week, month, all"}</li></ul></td>
+              <td>Merged PRs per day, read from GitHub (<code>gh api graphql --paginate</code>; <code>GH_BIN</code>, default <code>~/.local/bin/gh</code>), not counted from the board cards. Every repository in Settings; optional query param <code>range</code> sets the local-day window <code>from</code>…<code>to</code> (<code>YYYY-MM-DD</code>) ending today: <code>today</code> (today's local day), <code>week</code> (last 7 local days, today included), <code>month</code> (last 30 local days, today included), <code>quarter</code> (last 90 local days, today included), or <code>all</code> (default, last 365 local days); any other value returns <code>400</code>. <code>days</code> holds <code>{ day, repository, count }</code> for each day and repository with merged PRs, in <code>repositories</code> order; <code>before</code> holds <code>{ repository, count }</code>, the PRs merged before <code>from</code> (back to the repository's first merge); <code>lines</code> holds <code>{ day, lines }</code>, net lines (additions − deletions) merged that day summed across repositories, and <code>linesBefore</code> the same before <code>from</code>; <code>maxPerDay</code> (<code>{ day, count }</code> or null) is the highest daily total summed across repositories, and <code>avgPerDay</code> (number or null) is total merged divided by calendar days from the first merge day in range to <code>to</code> inclusive. Answers the last snapshot at once (<code>checkedAt</code> null until the first read ends); it is refreshed at start and every 30 minutes. A repository that cannot be read keeps its last data and is listed in <code>errors</code> as <code>{ repository, message }</code>.</td></tr>
+            <tr><td class="method">GET</td><td><code>/api/meta</code></td><td>—</td>
+              <td><ul><li><code>200</code> { statuses, priorities, efforts, models, stepNames }</li></ul></td>
+              <td>The allowed values, and the model ids that have a price.</td></tr>
+            <tr><td class="method">GET</td><td><code>/api/usage</code></td><td>—</td>
+              <td><ul><li><code>200</code> { checkedAt, cards }</li></ul></td>
+              <td>Token Checkup: the 5-hour and 7-day quota used on Codex, Claude and AGY Gemini
+                (<code>percent</code> and ISO <code>resetsAt</code> per window, null when unknown). Each card carries
+                <code>authMode</code> (<code>"subscription"</code> or <code>"api-key"</code>); <code>api-key</code> cards
+                are not checked and report <code>null</code> for both windows. It is re-checked after
+                every successful task or step write, and 15 minutes after the last check when nothing changes.</td></tr>
+            <tr><td class="method">GET</td><td><code>/api/settings</code></td><td>—</td>
+              <td><ul><li><code>200</code> { limits, models, authModes, queueLimit, repositories }</li></ul></td>
+              <td>How many tasks each working slot takes: <code>coding</code> (explore, plan and implement together), <code>verify</code>, <code>pr</code>. <code>null</code> means no limit. <code>models</code> says which of <code>codex</code>, <code>claude</code>, <code>agy-gemini</code> have Token Checkup on. <code>authModes</code> maps each of <code>codex</code>, <code>claude</code>, <code>agy-gemini</code> to <code>"subscription"</code> (default) or <code>"api-key"</code>. The board only stores and reports the mode (never a key): when set to <code>"api-key"</code>, Token Checkup does not run that CLI, reports <code>null</code> windows with <code>authMode: "api-key"</code>, and shows "API key" instead of the donuts; consumers are expected to read this mode to call that CLI with an API key from the env var on the machine running the board (<code>OPENAI_API_KEY</code> for codex, <code>ANTHROPIC_API_KEY</code> for claude, <code>GEMINI_API_KEY</code> for agy-gemini) and skip the quota gate (billed per token). <code>queueLimit</code> is the most cards that may be queued across all slots; <code>null</code> means no limit. <code>repositories</code> is an object keyed by <code>owner/repo</code> (<code>{}</code> when none) of what an automation needs to work on that repository: <code>{ path, gates: { quick, fast, full, build, e2e }, ciPath, envFile, migrate }</code>. <code>path</code> is the main local checkout; each gate is a shell command run at the worktree root (quick: per-change gates before the verifier, fast: the full fast gate on the final commit, full: the whole suite before merge, build: production build, e2e: end-to-end tests for behaviour changes); <code>ciPath</code> is a separate CI clone where full, build and e2e run; <code>envFile</code> is copied from <code>path</code> into each new worktree; <code>migrate</code> runs in <code>path</code> after a merge that added migrations. A repository named on a card need not be registered.</td></tr>
+            <tr><td class="method">PATCH</td><td><code>/api/settings</code></td>
+              <td><ul><li>limits: object of slot (<code>coding</code>, <code>verify</code>, <code>pr</code>) → integer ≥ 1, or null to clear; only the slots sent change</li><li>models: object of model → true / false; only the models sent change. A model that is off is not checked and drops out of <code>/api/usage</code></li><li>authModes: object of family (<code>codex</code>, <code>claude</code>, <code>agy-gemini</code>) → <code>"subscription"</code> | <code>"api-key"</code>; only the families sent change. The board only stores and reports the mode, never a key; for <code>api-key</code> families, Token Checkup skips that CLI, returns <code>null</code> windows and shows "API key" instead of the donuts, while consumers are expected to read this mode to call that CLI with the env-var API key on the machine running the board (<code>OPENAI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>GEMINI_API_KEY</code>) and skip the quota gate (billed per token)</li><li>queueLimit: integer ≥ 1, or null to clear</li><li>repositories: object of <code>owner/repo</code> → profile (replaces that repository's profile whole) or null (removes it); repositories not sent are kept. Profile: <code>path</code> (absolute, required), <code>gates</code>?, <code>ciPath</code>? (absolute or null), <code>envFile</code>? (relative, no <code>..</code>, or null), <code>migrate</code>? (or null); unknown keys are refused</li></ul></td>
+              <td><ul><li><code>200</code> { limits, models, authModes, queueLimit, repositories }</li><li><code>400</code> unknown slot, model, authModes family, repository key or gate, or invalid value</li></ul></td>
+              <td>The Settings button on the Kanban tab. A full slot refuses another task with <code>409</code> {"error":"coding is full (3/3)"} on a task <code>PATCH</code>, a task <code>POST</code> with that status, and a claim into <code>explore</code>. Moving a card between explore, plan and implement stays in the coding slot, so it is never refused or queued. An <code>advance</code> into a full state still moves the card, queued: <code>queuedAt</code> is set, the card shows a Queue badge and holds no slot; when a slot frees (an active card leaves, or the limit is raised) the queued card that waited longest, critical first, takes it and <code>queuedAt</code> goes back to null (in pr: critical, then docs-only PRs, then the longest queued; a PR sharing a file other than a wiki log (<code>wiki/log.md</code>, <code>wiki/&lt;dir&gt;/log.md</code>) with one in review, or with no <code>prFiles</code>, is passed over). <code>GET /api/tasks</code> gives each queued card its <code>queuePosition</code>. Tasks already there stay when a limit is lowered. When the cards with <code>queuedAt</code> set reach <code>queueLimit</code>, a card entering from todo is refused with <code>409</code> {"error":"queue is full (3/3)"} on a claim (<code>POST /api/tasks/claim</code> or <code>/api/tasks/:id/claim</code>), a task <code>POST</code> with a working status, and a task <code>PATCH</code> from todo to a working state, critical cards included. An <code>advance</code> or a move of a card already in flight is never refused. Lowering <code>queueLimit</code> moves no card.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    </div>
+  </main>
+
+  <dialog id="drain-dialog" aria-labelledby="drain-title" aria-describedby="drain-description">
+    <form id="drain-form" method="dialog">
+      <div class="dialog-head"><h2 id="drain-title"></h2></div>
+      <p class="pane" id="drain-description"></p>
+      <div class="dialog-foot">
+        <span id="drain-error" class="error" role="alert"></span>
+        <button type="button" class="btn" id="drain-cancel" autofocus>Cancel</button>
+        <button type="submit" class="btn primary" id="drain-confirm"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="task-dialog">
+    <form id="task-form" method="dialog">
+      <div class="dialog-head">
+        <h2 id="dialog-title">New Task</h2>
+        <button type="button" class="icon-btn" id="close-dialog" aria-label="Close">✕</button>
+      </div>
+      <div class="dialog-body">
+        <section class="pane pane-input">
+          <div class="pane-label">Task Input</div>
+          <label>Task Title<input name="title" required></label>
+          <div class="row">
+            <label>Repository<input name="repository" placeholder="owner/repo" list="repo-names"><datalist id="repo-names"></datalist></label>
+            <label class="narrow">Priority<select name="priority"></select></label>
+          </div>
+          <div class="role-grid" id="role-grid"></div>
+          <label>Description for Agent<textarea name="description" rows="9"></textarea></label>
+        </section>
+        <section class="pane pane-run" id="run-pane">
+          <div class="pane-tabs" role="tablist">
+            <button type="button" class="pane-tab" role="tab" data-tab="detail">Run Detail</button>
+            <button type="button" class="pane-tab" role="tab" data-tab="log">Log</button>
+            <span class="log-status" id="log-status"></span>
+            <button type="button" class="agent-btn" id="log-pause" hidden>❚❚ Pause</button>
+            <button type="button" class="agent-btn danger" id="log-stop" hidden>■ Stop</button>
+          </div>
+          <div class="pane-body" id="run-detail"></div>
+          <div class="pane-body run-log" id="run-log" hidden>
+            <div class="term" id="log-term" role="log" aria-live="polite"></div>
+          </div>
+        </section>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn danger" id="delete-task">Delete</button>
+        <button type="button" class="btn" id="start-task" hidden title="Start this card now if Drain's claim conditions allow it">▶ Start</button>
+        <button type="button" class="btn warn" id="start-override" hidden title="Start this one card past QUEUE-HOLD only; other claim blockers still apply">Start anyway (QUEUE-HOLD only)</button>
+        <span class="error" id="form-error"></span>
+        <button type="button" class="btn" id="cancel-dialog">Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

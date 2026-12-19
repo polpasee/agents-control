@@ -1,0 +1,287 @@
+#!/usr/bin/env node
+// The board client an agent uses: ct advance | ct show | ct complete-nopr "<evidence>" | ct needs-input "<question>" | ct main-red "<test>" [--alone] | ct gate <name> | ct ci <pr> | ct overlap | ct push.
+// CT_URL (default http://127.0.0.1:6001), CT_TASK_ID and CT_AGENT_ID come from the Runner's environment.
+const url = process.env.CT_URL || 'http://127.0.0.1:6001';
+const id = process.env.CT_TASK_ID;
+const agentId = process.env.CT_AGENT_ID;
+const [cmd, ...rest] = process.argv.slice(2);
+const { GATE_NAMES, HEAVY, REQUIRED, gateCommand, heavyLock, ciVerdict, localGatesPass, overlap, reusableGate, hookCovered } = await import(new URL('../src/gates.js', import.meta.url));
+const { spawnSync } = await import('node:child_process');
+const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs');
+
+// A command's stdout (trimmed), or null when it failed.
+const out = (bin, args, cwd) => { const r = spawnSync(bin, args, { cwd, encoding: 'utf8', maxBuffer: 64 << 20 }); return r.status === 0 ? r.stdout.trim() : null; };
+const git = (...args) => out('git', args);
+const ghJson = (...args) => { const text = out('gh', args); try { return text === null ? null : JSON.parse(text); } catch { return null; } };
+
+// The card's repository profile, from the board.
+async function profileOf() {
+  const task = await call('GET', `/tasks/${id}`);
+  if (task.status !== 200) fail(`STOP: board answered ${task.status} for the card`);
+  const settings = await call('GET', '/settings');
+  const profile = settings.body.repositories?.[task.body.repository];
+  if (!profile) fail(`STOP: NO-REPO-PROFILE ${task.body.repository}: register it in Settings → Repositories`, 4);
+  return { task: task.body, profile };
+}
+
+// Runs one profile gate on HEAD and records the result on the board and in .context/gate.json.
+async function gate(name) {
+  if (!GATE_NAMES.includes(name)) fail(`usage: ct gate <${GATE_NAMES.join('|')}>`, 2);
+  const { task, profile } = await profileOf();
+  const command = gateCommand(profile, name);
+  if (!command && REQUIRED.includes(name)) fail(`STOP: NO-GATE ${name} for ${task.repository}: the owner sets it in Settings → Repositories; nothing ran`, 4);
+  if (!command) {
+    console.log(`SKIP-GATE ${name}: not set for ${task.repository}; say so in the PR body`);
+    return;
+  }
+  const head = git('rev-parse', 'HEAD');
+  const dirty = Boolean(git('status', '--porcelain', '--', '.', ':!.context'));
+  if (dirty && name !== 'quick') fail(`STOP: uncommitted changes: the ${name} gate records HEAD; commit, then run it again`, 2);
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const saveRecord = async (record) => {
+    mkdirSync('.context', { recursive: true });
+    let file = {};
+    try { file = JSON.parse(readFileSync('.context/gate.json', 'utf8')); } catch { /* first gate */ }
+    writeFileSync('.context/gate.json', JSON.stringify({ ...file, [name]: { ...record, at: new Date().toISOString() } }, null, 1));
+    const saved = await call('POST', `/tasks/${id}/gates`, { agentId, name, ...record });
+    if (saved.status !== 200) console.error(`(board did not record it: ${saved.status} ${saved.body?.error ?? ''})`);
+  };
+  const prev = !dirty && reusableGate(task.gates?.[name], tree, command);
+  if (prev) {
+    const from = prev.reusedFrom ?? prev.head;
+    await saveRecord({ head, exit: 0, dirty: false, command, where: prev.where, tree, ms: 0, waitMs: 0, reusedFrom: from });
+    console.log(`GATE ${name} ok on ${head.slice(0, 12)} (reused: same tree as ${from.slice(0, 12)}, where it passed)`);
+    return;
+  }
+  const heavy = HEAVY.includes(name);
+  const asked = Date.now();
+  const release = heavy ? await heavyLock({ what: `gate ${name}`, where: process.cwd() }) : () => {};
+  const started = Date.now();
+  let where = process.cwd();
+  try {
+    if (heavy && profile.ciPath) {
+      // The CI clone runs the committed HEAD of this worktree, never its own checkout.
+      where = profile.ciPath;
+      if (out('git', ['fetch', '--quiet', process.cwd(), 'HEAD'], where) === null || out('git', ['checkout', '--quiet', '--detach', '--force', head], where) === null
+        || out('git', ['rev-parse', 'HEAD'], where) !== head) fail(`STOP: could not check out ${head.slice(0, 12)} in the CI clone ${where}`);
+    }
+    console.log(`GATE ${name} on ${head.slice(0, 12)} in ${where}: ${command}`);
+    const r = spawnSync('sh', ['-c', command], { cwd: where, stdio: 'inherit', env: { ...process.env, CT_SHA: head, CT_WORKTREE: process.cwd() } });
+    let exit = r.status ?? 1;
+    // After a HEAVY-WAIT TIMEOUT another card may share the clone: a gate whose clone moved off HEAD did not test HEAD.
+    if (where !== process.cwd() && out('git', ['rev-parse', 'HEAD'], where) !== head) {
+      console.log(`CI clone ${where} moved off ${head.slice(0, 12)} while the gate ran: recorded as failed`);
+      exit ||= 1;
+    }
+    const ms = Date.now() - started;
+    const waitMs = started - asked;
+    await saveRecord({ head, exit, dirty, command, where, tree, ms, waitMs });
+    const took = `${Math.round(ms / 1000)}s${waitMs >= 1000 ? `, lock wait ${Math.round(waitMs / 1000)}s` : ''}`;
+    if (exit) fail(`GATE FAIL ${name} (exit ${exit}) on ${head.slice(0, 12)} (${took})`);
+    console.log(`GATE ${name} ok on ${head.slice(0, 12)} (${took})${dirty ? ' (DIRTY tree: commit, then run it again)' : ''}`);
+  } finally {
+    release();
+  }
+}
+
+function privacyEnabled() {
+  if (git('config', '--get', 'core.hooksPath') === '.privacy-hooks') return true;
+  if (git('ls-tree', '--full-tree', '--name-only', 'HEAD', '.privacy-hooks') === '.privacy-hooks') {
+    fail('STOP: install the privacy hooks before sharing changes');
+  }
+  return false;
+}
+
+// The PR's CI. Billing-blocked Actions (jobs never started): the board's local full + build|e2e on the PR head is the merge gate.
+async function ci(pr) {
+  if (!/^\d+$/.test(pr ?? '')) fail('usage: ct ci <pr>', 2);
+  const blocked = 'do not merge; retry, and report it if it stays so';
+  const privacy = privacyEnabled();
+  const fields = 'statusCheckRollup,headRefOid' + (privacy ? ',title,body,headRefName' : '');
+  const view = ghJson('pr', 'view', pr, '--json', fields);
+  const repo = out('gh', ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']);
+  if (!view || !repo) fail(`CI UNKNOWN gh could not answer: ${blocked}`);
+  if (privacy) {
+    const check = spawnSync(process.execPath, ['scripts/privacy.mjs', 'text'], {
+      cwd: git('rev-parse', '--show-toplevel'), input: [view.headRefName, view.title, view.body].join('\n'), stdio: ['pipe', 'ignore', 'inherit'],
+    });
+    if (check.status !== 0) fail('STOP: PR privacy check failed; do not merge');
+  }
+  const annotationsOf = (c) => {
+    const m = (c.detailsUrl ?? '').match(new RegExp(`^https://github\\.com/${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(?:actions/runs/\\d+/job|runs)/(\\d+)(?:[/?#]|$)`, 'i'));
+    const pages = m && ghJson('api', '--paginate', '--slurp', `repos/${repo}/check-runs/${m[1]}/annotations?per_page=100`);
+    return Array.isArray(pages) ? pages.flat() : null;
+  };
+  const { result, names } = ciVerdict(view.statusCheckRollup, annotationsOf);
+  console.log(`CI ${result}${names.length ? ` ${names.join(', ')}` : ''}`);
+  if (result === 'GREEN') return;
+  if (result !== 'BILLING') fail(result === 'PENDING' ? 'wait, then ct ci again; still pending: report it, do not merge' : blocked);
+  const { task, profile } = await profileOf();
+  const local = localGatesPass(task.gates, view.headRefOid, profile);
+  if (!local.ok) fail(`LOCAL-GATES MISSING ${local.missing.join(', ')} on ${view.headRefOid.slice(0, 12)}: run ct gate on the PR head, then ct ci again`);
+  console.log(`LOCAL-GATES ok on ${view.headRefOid.slice(0, 12)}: merge, and say in the PR that CI was billing-blocked`);
+}
+
+async function call(method, path, body) {
+  const send = () => fetch(`${url}/api${path}`, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  // A gate blocks the event loop (spawnSync) longer than the board's keep-alive: the pooled socket is dead then, so try once more.
+  const res = await send().catch(send);
+  return { status: res.status, body: res.status === 204 ? null : await res.json() };
+}
+
+function fail(message, code = 1) {
+  console.error(message);
+  process.exit(code);
+}
+
+const USAGE = 'usage: ct advance | ct show | ct verify | ct complete-nopr "<evidence>" | ct verdict <score 0-10> "<findings>" | ct rework "<findings>" | ct finding <follow-up|out-of-scope|security> "<title>" "<detail>" [--file <path>] | ct pr <number> [summary] | ct merged [defects fixed] | ct needs-input "<question>" | ct main-red "<test>" [--alone] | ct gate <quick|fast|full|build|e2e> | ct ci <pr> | ct overlap | ct push';
+// Help is never an argument: `ct needs-input --help` once put a card on HOLD with the question "--help".
+if ([cmd, ...rest].some((a) => a === '--help' || a === '-h')) { console.log(USAGE); process.exit(0); }
+if (!id || !agentId) fail('CT_TASK_ID and CT_AGENT_ID must be set', 2);
+if (!['advance', 'show', 'verify', 'complete-nopr', 'verdict', 'rework', 'finding', 'needs-input', 'main-red', 'pr', 'merged', 'gate', 'ci', 'overlap', 'push'].includes(cmd)) fail(USAGE, 2);
+
+try {
+  if (cmd === 'gate') await gate(rest[0]);
+  else if (cmd === 'ci') await ci(rest[0]);
+  else if (cmd === 'overlap') {
+    // This branch's files against every other open PR's: name each overlap in the PR body and rebase right before pushing.
+    const base = git('merge-base', 'HEAD', 'origin/HEAD') ?? git('merge-base', 'HEAD', 'origin/main');
+    const prs = ghJson('pr', 'list', '--state', 'open', '--json', 'number,headRefName,files');
+    if (!base || !prs) fail('OVERLAP UNKNOWN: no merge base or gh could not answer; this is not `none`');
+    const hits = overlap((git('diff', '--name-only', base) ?? '').split('\n').filter(Boolean), prs, git('rev-parse', '--abbrev-ref', 'HEAD'));
+    for (const h of hits) console.log(`OVERLAP #${h.number} ${h.branch}: ${h.shared.join(', ')}`);
+    if (!hits.length) console.log('none');
+  } else if (cmd === 'push') {
+    // A push is heavy too (the pre-push hook): one at a time on the machine; --force-with-lease so a rebase never overwrites
+    // someone else's push. Privacy checks cover outgoing history even when fast and full have passed on HEAD.
+    const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
+    const head = git('rev-parse', 'HEAD');
+    const card = await call('GET', `/tasks/${id}`);
+    const privacy = privacyEnabled();
+    if (privacy) {
+      const { accessSync, constants } = await import('node:fs');
+      const root = git('rev-parse', '--show-toplevel');
+      try { accessSync(`${root}/.privacy-hooks/pre-push`, constants.X_OK); }
+      catch { fail('STOP: missing or disabled privacy hook'); }
+    }
+    const covered = !privacy && card.status === 200 && head && hookCovered(card.body.gates, head);
+    const asked = Date.now();
+    const release = covered ? () => {} : await heavyLock({ what: `push ${branch}`, where: process.cwd() });
+    const started = Date.now();
+    try {
+      const r = spawnSync('git', ['push', '--force-with-lease', ...(covered ? ['--no-verify'] : []), '-u', 'origin', `HEAD:${branch}`], { stdio: 'inherit' });
+      const took = `${Math.round((Date.now() - started) / 1000)}s${started - asked >= 1000 ? `, lock wait ${Math.round((started - asked) / 1000)}s` : ''}`;
+      if (r.status !== 0) fail(`PUSH FAIL ${branch} (${took})`);
+      console.log(covered ? `PUSHED ${branch} (pre-push hook skipped: fast and full passed on ${head.slice(0, 12)}; ${took})` : `PUSHED ${branch} (${took})`);
+    } finally {
+      release();
+    }
+  } else if (cmd === 'verify') {
+    // The Coder is done with Step 3: the card goes to verify, where the board's Verifier takes over.
+    // `to` makes the board refuse (409, nothing moves) unless the card goes to verify, or is there already (then 200, no move).
+    const { status, body } = await call('POST', `/tasks/${id}/advance`, { agentId, to: 'verify' });
+    if (status !== 200 || body.status !== 'verify') fail(`VERIFY ${id.slice(0, 8)} -> ${status} ${body.error ?? body.status}: the card must be in implement`);
+    console.log(`VERIFY ${id.slice(0, 8)} -> verify${body.queuedAt ? ' (queued)' : ''}; the Verifier takes over, stop now`);
+  } else if (cmd === 'complete-nopr') {
+    // The Coder verified no code change is needed: record the evidence, move the card to done, and stop (no Step 4/5).
+    const evidence = rest.join(' ').trim();
+    if (!evidence) fail('complete-nopr needs evidence (e.g. commit/PR/file that already covers it)', 2);
+    const { status, body } = await call('POST', `/tasks/${id}/complete-nopr`, { agentId, evidence });
+    if (status !== 200) fail(`COMPLETE-NOPR ${id.slice(0, 8)} -> ${status} ${body.error ?? ''}`);
+    console.log(`COMPLETE-NOPR ${id.slice(0, 8)} -> done; you are done, stop now`);
+  } else if (cmd === 'verdict') {
+    // The Verifier's score; the board answers PASS (open the PR), REWORK (back to the Coder) or HOLD (the owner decides).
+    const score = Number(rest[0]);
+    if (rest[0] === undefined || !(score >= 0 && score <= 10)) fail('verdict needs a score 0-10 and the findings', 2);
+    const findings = rest.slice(1).join(' ').trim();
+    const { status, body } = await call('POST', `/tasks/${id}/verdict`, { agentId, score, findings });
+    if (status !== 200) fail(`VERDICT ${id.slice(0, 8)} -> ${status} ${body.error ?? ''}`);
+    const next = { PASS: 'check the pushed branch is at HEAD, open the PR (or reuse the card\'s existing PR), then ct pr <number> "<summary>"', REWORK: 'the Coder gets your findings; stop now', HOLD: 'the owner decides; stop now' };
+    console.log(`${body.result} ${id.slice(0, 8)} score ${score} (pass at ${body.passScore}, round ${body.round}/${body.maxRounds}): ${next[body.result]}`);
+  } else if (cmd === 'rework') {
+    // The PR Review Agent sends a PR back to Implement (or HOLD after maxRounds) and comments the findings on the PR.
+    const findings = rest.join(' ').trim();
+    if (!findings) fail('rework needs findings', 2);
+    const { status, body } = await call('POST', `/tasks/${id}/rework`, { agentId, findings });
+    if (status !== 200) fail(`REWORK ${id.slice(0, 8)} -> ${status} ${body.error ?? ''}`);
+    if (body.pr) {
+      const header = body.result === 'HOLD'
+        ? `Rework limit reached (${body.round}/${body.maxRounds}); moved to HOLD:`
+        : `Rework requested (round ${body.round}/${body.maxRounds}):`;
+      if (out(process.env.GH_BIN || 'gh', ['pr', 'comment', String(body.pr), '--body', `${header}\n\n${findings}`]) === null) {
+        console.error(`(could not comment on PR #${body.pr})`);
+      }
+    }
+    const next = { REWORK: 'the Coder gets your findings; stop now', HOLD: 'the owner decides; stop now' };
+    console.log(`${body.result} ${id.slice(0, 8)} (round ${body.round}/${body.maxRounds}): ${next[body.result]}`);
+  } else if (cmd === 'finding') {
+    // A problem this PR does not fix becomes a todo card on the board, named after the PR.
+    const usage = 'usage: ct finding <follow-up|out-of-scope|security> "<title>" "<detail>" [--file <path>]';
+    let file;
+    const args = [];
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--file') {
+        if (i + 1 >= rest.length) fail(usage, 2);
+        file = rest[++i];
+      } else if (rest[i].startsWith('--file=')) {
+        file = rest[i].slice('--file='.length);
+      } else {
+        args.push(rest[i]);
+      }
+    }
+    const [kind, title, ...detail] = args;
+    if (!['follow-up', 'out-of-scope', 'security'].includes(kind) || !title?.trim()) fail(usage, 2);
+    const { status, body } = await call('POST', `/tasks/${id}/findings`, { agentId, kind, title, detail: detail.join(' '), ...(file !== undefined && { file }) });
+    if (status === 200 && body.held) console.log(`FINDING HELD (${body.file}): ${body.reason}`);
+    else if (status === 200 && body.duplicate) console.log(`FINDING duplicate of card ${body.id.slice(0, 8)}: ${body.title}`);
+    else if (status === 201) console.log(`FINDING filed card ${body.id.slice(0, 8)}: ${body.title}`);
+    else fail(`FINDING ${id.slice(0, 8)} -> ${status} ${body.error ?? ''}`);
+  } else if (cmd === 'merged') {
+    // The PR Review Agent merged the PR: the card is done; the board cleans up when the reviewer's run ends.
+    const defects = rest[0] === undefined ? null : Number(rest[0]);
+    if (defects !== null && !(Number.isInteger(defects) && defects >= 0)) fail('merged takes the number of defects you fixed (an integer >= 0)', 2);
+    const { status, body } = await call('PATCH', `/tasks/${id}`, { status: 'done', ...(defects !== null && { reviewerDefects: defects }) });
+    if (status !== 200) fail(`MERGED ${id.slice(0, 8)} -> ${status} ${body.error ?? ''}`);
+    console.log(`MERGED ${id.slice(0, 8)} -> done; you are done, stop now`);
+  } else if (cmd === 'pr') {
+    // The PR is open: report its number (and a summary) and move the card from verify to pr, where review takes over.
+    const number = Number(rest[0]);
+    if (!Number.isInteger(number) || number < 1) fail('pr needs the pull request number', 2);
+    const summary = rest.slice(1).join(' ').trim();
+    const patched = await call('PATCH', `/tasks/${id}`, { pullRequestNumber: number, ...(summary && { summary }) });
+    if (patched.status !== 200) fail(`PR ${id.slice(0, 8)} -> ${patched.status} ${patched.body.error ?? ''}`);
+    const { status, body } = await call('POST', `/tasks/${id}/advance`, { agentId, to: 'pr' });
+    if (status !== 200 || body.status !== 'pr') fail(`PR ${id.slice(0, 8)} -> ${status} ${body.error ?? body.status}: the card must be in verify`);
+    console.log(`PR ${id.slice(0, 8)} #${number} -> pr${body.queuedAt ? ' (queued for review)' : ''}; you are done, stop now`);
+  } else if (cmd === 'main-red') {
+    // A test that fails on main itself, not on this card's work: alone (it fails on a clean main) or as the second agent to see it.
+    const alone = rest.includes('--alone');
+    const test = rest.filter((a) => a !== '--alone').join(' ').trim();
+    if (!test) fail('main-red needs the failing test: ct main-red "<test>" [--alone]', 2);
+    const { task } = await profileOf();
+    const { status, body } = await call('POST', '/main-red', { agentId, repository: task.repository, test, alone });
+    if (status !== 200) fail(`MAIN-RED ${task.repository} -> ${status} ${body.error ?? ''}`);
+    console.log(body.red ? `MAIN-RED ${task.repository}: red${body.opened ? `, fix card ${body.opened.slice(0, 8)} opened` : `, fix card ${String(body.fixTaskId).slice(0, 8)} already open`}; Drain claims nothing else there until it is done` : `MAIN-RED ${task.repository}: noted (${body.reports} report(s)); red once another agent reports the same test, or with --alone`);
+  } else if (cmd === 'needs-input') {
+    const question = rest.join(' ').trim();
+    if (!question) fail('needs-input needs a question', 2);
+    const { status, body } = await call('POST', `/tasks/${id}/needs-input`, { agentId, question });
+    if (status !== 200) fail(`NEEDS-INPUT ${id.slice(0, 8)} -> ${status} ${body.error ?? ''}`);
+    console.log(`NEEDS-INPUT ${id.slice(0, 8)} -> todo (on HOLD); stop now`);
+  } else {
+    // A Coder's advance goes to plan or implement only: from implement (a rework round) it moves nothing, from verify it is refused.
+    const { status, body } = cmd === 'advance' ? await call('POST', `/tasks/${id}/advance`, { agentId, to: ['plan', 'implement'] }) : await call('GET', `/tasks/${id}`);
+    if (status !== 200) fail(`${cmd.toUpperCase()} ${id.slice(0, 8)} -> ${status} ${body.error ?? ''}`);
+    if (body.queuedAt) {
+      console.log(`QUEUED ${id.slice(0, 8)} ${body.status}`);
+      process.exit(cmd === 'advance' ? 3 : 0);
+    }
+    console.log(cmd === 'advance' ? `ADVANCE ${id.slice(0, 8)} -> 200 ${body.status}` : `ACTIVE ${id.slice(0, 8)} ${body.status}`);
+  }
+} catch (err) {
+  fail(`BOARD DOWN ${url}: ${err.message}`, 2);
+}

@@ -1,0 +1,881 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from '../server.js';
+import { openStore, ValidationError } from '../src/store.js';
+import { createRunner, reviewerPlan } from '../src/runner.js';
+import { createScheduler, JOB_DEFAULTS } from '../src/scheduler.js';
+import { evaluateClaim, CLAIM_DEFAULTS, familyOf, readConditions, updateConditions } from '../src/conditions.js';
+import { createAuth } from '../src/auth.js';
+import { keepAwake } from '../src/awake.js';
+import { ROUTES } from '../src/openapi.js';
+import { isQueueHoldOnly } from '../public/board.js';
+import { stubUsage, freshCards } from './helpers.js';
+
+// An agent that sleeps until stopped: Drain's tests only need it to be running.
+const FAKE = `#!/usr/bin/env node
+console.log(JSON.stringify({ type: 'system' }));
+setInterval(() => {}, 1000);
+`;
+
+const dirs = [];
+const servers = [];
+after(() => {
+  for (const s of servers) s.close();
+  try { execFileSync('pkill', ['-f', 'fake-sleeper.mjs']); } catch { /* none left */ }
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+// A board of its own with a git repository registered as org/app, a sleeping fake agent and fixed load/disk probes.
+// An agent that walks its step: Coder -> ct verify, Verifier -> ct verdict 9 + ct pr, reviewer -> ct merged.
+const FLOW = `#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+const args = process.argv.slice(2);
+const brief = readFileSync(args[args.indexOf('-p') + 1].split(' ')[1], 'utf8');
+const ct = (...a) => execFileSync(process.execPath, [process.env.CT_BIN, ...a], { encoding: 'utf8' });
+if (brief.includes('# PR Review Agent brief')) ct('merged', '0');
+else if (brief.includes('# Verifier brief')) { ct('verdict', '9', 'fine'); ct('pr', '12', 'flow'); }
+else { ct('advance'); ct('advance'); ct('verify'); }
+`;
+
+async function board({ probes = { load: () => 1, freeDiskGb: () => 500, heavyLockAlert: () => null }, usage = stubUsage(), fake = FAKE, env = process.env } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'drain-')));
+  dirs.push(dir);
+  const bin = join(dir, 'fake-sleeper.mjs');
+  writeFileSync(bin, fake);
+  chmodSync(bin, 0o755);
+  const repo = join(dir, 'repo');
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
+  const store = openStore(':memory:');
+  store.updateSettings({ repositories: { 'org/app': { path: repo } } });
+  process.env.CT_BIN = join(import.meta.dirname, '..', 'bin', 'ct');
+  let port;
+  const runner = createRunner(store, { claudeBin: bin, codexBin: bin, agyBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 100, usage, probes, env, boardUrl: () => `http://localhost:${port}` });
+  const scheduler = createScheduler(store, { checkup: () => runner.tick(), drain: () => runner.drain() }, { autoStart: false });
+  const server = createServer(store, usage, { get: () => ({}) }, runner, scheduler);
+  servers.push(server);
+  await new Promise((resolve) => server.listen(0, resolve));
+  port = server.address().port;
+  const base = `http://localhost:${server.address().port}/api`;
+  const call = async (method, path, body) => {
+    const res = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: res.status === 204 ? null : await res.json() };
+  };
+  const stopAll = () => store.listRuns().filter((r) => r.status === 'running').forEach((r) => runner.stop(r.taskId, { force: true }));
+  return { store, runner, scheduler, call, stopAll, base };
+}
+
+// ---------- claim conditions ----------
+
+const todo = (id, extra = {}) => ({ id, title: id, status: 'todo', priority: 'normal', repository: 'org/app', createdAt: `2026-11-24T00:00:0${id.length}Z`, ...extra });
+const evalWith = (tasks, over = {}) => evaluateClaim({
+  tasks, repositories: { 'org/app': {} }, conditions: { ...CLAIM_DEFAULTS, ...over.conditions }, activeRuns: over.activeRuns ?? [],
+  usage: over.usage ?? { cards: freshCards() }, load: over.load ?? 1, freeDiskGb: over.freeDiskGb ?? 500, supported: over.supported ?? ['claude'],
+  limits: over.limits, queueLimit: over.queueLimit, authKeyMissing: over.authKeyMissing, now: over.now, drain: over.drain, overrideHold: over.overrideHold, lastRunOf: over.lastRunOf,
+});
+
+test('familyOf maps a model to its usage family; an empty model is Claude', () => {
+  assert.equal(familyOf(''), 'claude');
+  assert.equal(familyOf('claude-sonnet-5-5'), 'claude');
+  assert.equal(familyOf('gpt-6.1-sol'), 'codex');
+  assert.equal(familyOf('gemini-3.8-flash'), 'agy-gemini');
+});
+
+test('the candidate follows the order: priority first by default, oldest first when asked', () => {
+  const tasks = [todo('a'), todo('bb', { priority: 'critical' })];
+  assert.equal(evalWith(tasks).candidate.id, 'bb');
+  assert.equal(evalWith(tasks, { conditions: { order: 'oldest' } }).candidate.id, 'a');
+});
+
+test('minimum claim priority filters Todo cards independently of claim order', () => {
+  const tasks = ['low', 'normal', 'high', 'critical'].map((priority, i) =>
+    todo(priority, { priority, createdAt: `2026-11-24T00:00:0${i}Z` }));
+  const options = { conditions: { order: 'oldest', minPriority: 'high' } };
+  const result = evalWith(tasks, options);
+  assert.equal(result.candidate.id, 'high');
+  assert.deepEqual(result.skipped, ['low', 'normal'].map((priority) => ({
+    id: priority, title: priority, reason: 'BELOW-MIN-PRIORITY', value: priority, limit: 'high',
+  })));
+  assert.equal(evalWith(tasks.filter((t) => t.priority !== 'high'), options).candidate.id, 'critical');
+  for (const task of tasks) {
+    assert.equal(evalWith([task], { conditions: { minPriority: null } }).candidate.id, task.id);
+  }
+});
+
+test('every skip and blocker says why', () => {
+  const tasks = [
+    todo('hold', { description: 'HOLD waiting for the owner' }),
+    todo('asked', { needsInput: { question: 'q' } }),
+    todo('norepo', { repository: 'org/none' }),
+    todo('codex', { codingModel: 'gpt-6.1-sol' }),
+    todo('ok'),
+  ];
+  const ev = evalWith(tasks);
+  assert.deepEqual(ev.skipped.map((s) => [s.id, s.reason]).sort(), [['asked', 'HOLD'], ['codex', 'UNSUPPORTED-MODEL'], ['hold', 'HOLD'], ['norepo', 'NO-REPO-PROFILE']]);
+  assert.equal(ev.candidate.id, 'ok');
+  assert.equal(evalWith(tasks, { conditions: { repositories: ['org/other'] } }).skipped.find((s) => s.id === 'ok').reason, 'REPO-NOT-ALLOWED');
+
+  const quota = evalWith([todo('ok')], { usage: { cards: [{ id: 'claude', fiveHour: { percent: 96 }, sevenDay: null, readAt: new Date().toISOString() }] } });
+  assert.deepEqual([quota.candidate, quota.skipped[0].reason, quota.skipped[0].value], [null, 'QUOTA', 96]);
+  const apiKey = evalWith([todo('ok')], { usage: { cards: [{ id: 'claude', authMode: 'api-key', fiveHour: { percent: 99 } }] } });
+  assert.equal(apiKey.candidate.id, 'ok'); // an API-key family has no quota window to respect
+  const capped = evalWith([todo('ok')], { conditions: { familyCaps: { claude: 1 } }, activeRuns: [{ family: 'claude' }] });
+  assert.equal(capped.skipped[0].reason, 'FAMILY-CAP');
+
+  const blocked = evalWith([todo('ok')], { activeRuns: [{}, {}], load: 30, freeDiskGb: 2 });
+  assert.equal(blocked.candidate, null);
+  assert.deepEqual(blocked.blockers.map((b) => b.reason), ['MAX-PARALLEL', 'LOAD-HIGH', 'DISK-LOW']);
+  assert.deepEqual(evalWith([todo('ok')], { conditions: { maxLoad: null, minFreeDiskGb: null }, load: 99, freeDiskGb: 0 }).blockers, []);
+});
+
+test('claim conditions are stored per key and refuse bad values with nothing stored', () => {
+  const store = openStore(':memory:');
+  assert.deepEqual(readConditions(store), CLAIM_DEFAULTS);
+  const got = updateConditions(store, { maxParallel: 4, familyCaps: { claude: 3 } });
+  assert.equal(got.maxParallel, 4);
+  assert.deepEqual(got.familyCaps, { codex: 2, claude: 3 });
+  assert.deepEqual(updateConditions(store, { familyCaps: { codex: null } }).familyCaps, { claude: 3 });
+  for (const bad of [{ nope: 1 }, { order: 'random' }, { maxParallel: 0 }, { quotaMaxPercent: 101 }, { familyCaps: { other: 1 } }, { repositories: 'org/app' },
+    { testWorkers: 0 }, { mathThreads: 1.5 }, { agentNice: 20 }, { agentNice: -1 }]) {
+    assert.throws(() => updateConditions(store, bad), ValidationError, JSON.stringify(bad));
+  }
+  assert.equal(readConditions(store).maxParallel, 4);
+});
+
+test('resource limits default to 6 vitest workers, 4 math threads and nice 10, and each can be switched off', () => {
+  const store = openStore(':memory:');
+  const { testWorkers, mathThreads, agentNice } = readConditions(store);
+  assert.deepEqual({ testWorkers, mathThreads, agentNice }, { testWorkers: 6, mathThreads: 4, agentNice: 10 });
+  const got = updateConditions(store, { testWorkers: null, mathThreads: 2, agentNice: 0 });
+  assert.deepEqual([got.testWorkers, got.mathThreads, got.agentNice], [null, 2, 0]);
+});
+
+// ---------- scheduler ----------
+
+test('scheduler: defaults, update re-arms, stop/start, run now, and the settings survive a restart', () => {
+  const store = openStore(':memory:');
+  let checkups = 0;
+  const s = createScheduler(store, { checkup: () => ({ n: ++checkups }), drain: () => { throw new Error('boom'); } });
+  try {
+    const st = s.status();
+    assert.equal(st.jobs.checkup.intervalSec, 600); // 10 minutes, as in the design
+    assert.equal(st.jobs.checkup.enabled, true);
+    assert.ok(st.jobs.checkup.nextRunAt);
+    assert.equal(st.jobs.drain.enabled, false); // Drain starts agents: off until the owner switches it on
+    assert.equal(st.jobs.drain.nextRunAt, null);
+
+    const updated = s.update({ checkup: { intervalSec: 30 } });
+    assert.equal(updated.jobs.checkup.intervalSec, 30);
+    assert.ok(Date.parse(updated.jobs.checkup.nextRunAt) - Date.now() <= 30_000);
+
+    assert.equal(s.stop('checkup').jobs.checkup.nextRunAt, null);
+    assert.ok(s.start('checkup').jobs.checkup.nextRunAt);
+
+    const ran = s.runNow('checkup').jobs.checkup;
+    assert.deepEqual([ran.runs, ran.lastResult, ran.lastError], [1, { n: 1 }, null]);
+    assert.ok(ran.lastRunAt);
+    assert.equal(s.runNow('drain').jobs.drain.lastError, 'boom'); // a failing job is recorded, not thrown
+
+    for (const bad of [{ cron: {} }, { checkup: { intervalSec: 5 } }, { checkup: { enabled: 'yes' } }, { checkup: { every: 1 } }]) {
+      assert.throws(() => s.update(bad), ValidationError, JSON.stringify(bad));
+    }
+    s.update({ drain: { enabled: true, intervalSec: 120 } });
+  } finally {
+    s.close();
+  }
+  const again = createScheduler(store, { checkup() {}, drain() {} }, { autoStart: false });
+  assert.deepEqual([again.status().jobs.drain.enabled, again.status().jobs.drain.intervalSec, again.status().jobs.checkup.intervalSec], [true, 120, 30]);
+  assert.deepEqual(Object.keys(JOB_DEFAULTS), ['checkup', 'drain']);
+});
+
+test('scheduler: onDrain hears the Drain switch at start and on each change to drain, not on other jobs', () => {
+  const store = openStore(':memory:');
+  const heard = [];
+  const s = createScheduler(store, { checkup() {}, drain() {} }, { autoStart: false, onDrain: (on) => heard.push(on) });
+  s.update({ checkup: { intervalSec: 30 } });
+  s.start('drain');
+  s.update({ drain: { intervalSec: 90 } });
+  s.stop('drain');
+  assert.deepEqual(heard, [false, true, true, false]);
+  s.start('drain');
+  createScheduler(store, { checkup() {}, drain() {} }, { autoStart: false, onDrain: (on) => heard.push(on) });
+  assert.deepEqual(heard.slice(-2), [true, true]); // a restart with Drain on keeps the Mac awake again
+});
+
+test('scheduler: drain.keepAwake (on by default) switched off lets the Mac sleep while Drain stays on', () => {
+  const store = openStore(':memory:');
+  const heard = [];
+  const s = createScheduler(store, { checkup() {}, drain() {} }, { autoStart: false, onDrain: (on) => heard.push(on) });
+  assert.equal(s.status().jobs.drain.keepAwake, true);
+  s.start('drain');
+  s.update({ drain: { keepAwake: false } });
+  assert.deepEqual([s.status().jobs.drain.enabled, s.status().jobs.drain.keepAwake], [true, false]);
+  s.update({ drain: { keepAwake: true } });
+  assert.deepEqual(heard, [false, true, false, true]);
+  assert.throws(() => s.update({ drain: { keepAwake: 'yes' } }), ValidationError);
+  assert.throws(() => s.update({ checkup: { keepAwake: true } }), ValidationError); // only Drain has it
+});
+
+test('keepAwake: runs exactly the sudoers-allowed pmset command and only warns when sudo refuses', () => {
+  const calls = [];
+  keepAwake(true, (cmd, args, cb) => { calls.push([cmd, ...args]); cb(null); });
+  keepAwake(false, (cmd, args, cb) => { calls.push([cmd, ...args]); cb(new Error('a password is required')); });
+  assert.deepEqual(calls, [
+    ['sudo', '-n', '/usr/bin/pmset', '-a', 'disablesleep', '1'],
+    ['sudo', '-n', '/usr/bin/pmset', '-a', 'disablesleep', '0'],
+  ]);
+});
+
+test('scheduler API: GET, PATCH, start, stop and run; unknown jobs are 404 and bad values 400', async () => {
+  const { call } = await board();
+  assert.equal((await call('GET', '/scheduler')).body.jobs.checkup.intervalSec, 600);
+  assert.equal((await call('PATCH', '/scheduler', { checkup: { intervalSec: 60 } })).body.jobs.checkup.intervalSec, 60);
+  assert.equal((await call('PATCH', '/scheduler', { checkup: { intervalSec: 1 } })).status, 400);
+  assert.equal((await call('POST', '/scheduler/drain/start', {})).body.jobs.drain.enabled, true);
+  assert.equal((await call('POST', '/scheduler/drain/stop', {})).body.jobs.drain.enabled, false);
+  assert.equal((await call('POST', '/scheduler/checkup/run', {})).body.jobs.checkup.runs, 1);
+  assert.equal((await call('POST', '/scheduler/cron/run', {})).status, 404);
+});
+
+// ---------- drain ----------
+
+test('claim conditions API validates minimum priority and applies it to dry-run', async () => {
+  const { call } = await board();
+  const low = (await call('POST', '/tasks', { title: 'low', repository: 'org/app', priority: 'low' })).body;
+  assert.equal((await call('GET', '/claim-conditions')).body.minPriority, null);
+  assert.equal((await call('PATCH', '/claim-conditions', { minPriority: 'high' })).body.minPriority, 'high');
+  assert.equal((await call('PATCH', '/claim-conditions', { minPriority: 'urgent' })).status, 400);
+  const dry = (await call('POST', '/claim/dry-run', {})).body;
+  assert.equal(dry.candidate, null);
+  assert.deepEqual(dry.skipped, [{ id: low.id, title: 'low', reason: 'BELOW-MIN-PRIORITY', value: 'low', limit: 'high' }]);
+  assert.equal((await call('PATCH', '/claim-conditions', { minPriority: 'low' })).body.minPriority, 'low');
+  assert.equal((await call('PATCH', '/claim-conditions', { minPriority: null })).body.minPriority, null);
+  assert.equal((await call('POST', '/claim/dry-run', {})).body.candidate?.id, low.id);
+});
+
+test('drain starts todo cards up to maxParallel and says what blocks the rest; dry-run changes nothing', async () => {
+  const { call, runner, stopAll } = await board();
+  await call('PATCH', '/claim-conditions', { maxParallel: 2 });
+  const ids = [];
+  for (const title of ['one', 'two', 'three']) ids.push((await call('POST', '/tasks', { title, repository: 'org/app' })).body.id);
+  await call('POST', '/tasks', { title: 'held', repository: 'org/app', description: 'HOLD: ask me first' });
+
+  const dry = (await call('POST', '/claim/dry-run', {})).body;
+  assert.equal(dry.candidate.id, ids[0]);
+  assert.deepEqual(dry.skipped.map((s) => s.reason), ['HOLD']);
+  assert.equal((await call('GET', `/tasks/${ids[0]}`)).body.status, 'todo'); // dry-run claimed nothing
+
+  const result = runner.drain();
+  assert.deepEqual(result.started, ids.slice(0, 2));
+  assert.deepEqual(result.blockers.map((b) => b.reason), ['MAX-PARALLEL']);
+  assert.equal((await call('GET', `/tasks/${ids[2]}`)).body.status, 'todo');
+  assert.equal((await call('GET', '/runner')).body.running, 2);
+  stopAll();
+});
+
+test('drain never retries a card whose last run failed or was stopped; the Run button still can', async () => {
+  const { call, runner, store, stopAll } = await board();
+  const { id } = (await call('POST', '/tasks', { title: 'flaky', repository: 'org/app' })).body;
+  assert.deepEqual(runner.drain().started, [id]);
+  await call('POST', `/tasks/${id}/stop`, { force: true });
+  for (let i = 0; i < 100 && store.listRuns(id)[0].status !== 'stopped'; i++) await new Promise((r) => setTimeout(r, 30));
+  assert.equal((await call('GET', `/tasks/${id}`)).body.status, 'todo');
+  const again = runner.drain();
+  assert.deepEqual(again.started, []);
+  assert.deepEqual(again.skipped.map((s) => [s.id, s.reason, s.status]), [[id, 'LAST-RUN-FAILED', 'stopped']]);
+  assert.equal((await call('POST', `/tasks/${id}/run`, {})).status, 201); // the owner's retry
+  stopAll();
+});
+
+test('a card whose agent is still alive is never started twice, even when its lease lapsed back to todo', async () => {
+  const { call, runner, store, stopAll } = await board();
+  const { id } = (await call('POST', '/tasks', { title: 'lapsed', repository: 'org/app' })).body;
+  const run = (await call('POST', `/tasks/${id}/run`, {})).body;
+  store.release(id, run.agentId); // what a lapsed lease does while the check-up is off
+  assert.equal((await call('GET', `/tasks/${id}`)).body.status, 'todo');
+  assert.equal((await call('POST', `/tasks/${id}/run`, {})).status, 409);
+  const ev = runner.evaluate();
+  assert.equal(ev.candidate, null);
+  assert.equal(ev.skipped[0].reason, 'AGENT-ACTIVE');
+  assert.equal(store.listRuns(id).length, 1);
+  stopAll();
+});
+
+test('drain walks a card through every step by itself: Coder, Verifier, PR Review Agent', async () => {
+  const { call, runner, store } = await board({ fake: FLOW });
+  const { id } = (await call('POST', '/tasks', { title: 'end to end', repository: 'org/app' })).body;
+  const settle = async (what) => {
+    for (let i = 0; i < 200 && store.listRuns(id).some((r) => r.status === 'running'); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(!store.listRuns(id).some((r) => r.status === 'running'), `${what} still running`);
+  };
+  assert.deepEqual(runner.drain().started, [id]);
+  await settle('coder');
+  assert.equal(store.get(id).status, 'verify');
+  assert.deepEqual(runner.drain().verifies, [id]);
+  await settle('verifier');
+  assert.equal(store.get(id).status, 'pr');
+  assert.deepEqual(runner.drain().reviews, [id]);
+  await settle('reviewer');
+  const t = store.get(id);
+  assert.equal(t.status, 'done');
+  assert.deepEqual(t.workflowSteps.map((s) => s.step), [1, 2, 3, 4, 5]);
+  assert.ok(t.workflowSteps.every((s) => s.endedAt));
+  assert.deepEqual(store.listRuns(id).map((r) => `${r.kind}:${r.status}`).reverse(), ['coder:exited', 'verifier:exited', 'reviewer:exited']);
+  const idle = runner.drain();
+  assert.deepEqual([idle.started, idle.verifies, idle.reworks, idle.reviews], [[], [], [], []]);
+});
+
+test('drain claims no more than the board\'s coding limit and says CODING-FULL', async () => {
+  const { call, runner, stopAll } = await board();
+  await call('PATCH', '/settings', { limits: { coding: 1 } });
+  await call('PATCH', '/claim-conditions', { maxParallel: 5 });
+  await call('POST', '/tasks', { title: 'one', repository: 'org/app' });
+  await call('POST', '/tasks', { title: 'two', repository: 'org/app' });
+  const result = runner.drain();
+  assert.equal(result.started.length, 1);
+  assert.deepEqual(result.blockers.map((b) => [b.reason, b.value, b.limit]), [['CODING-FULL', 1, 1]]);
+  stopAll();
+});
+
+test('drain is blocked by machine load and low disk', async () => {
+  const { call, runner } = await board({ probes: { load: () => 50, freeDiskGb: () => 1 } });
+  await call('POST', '/tasks', { title: 'one', repository: 'org/app' });
+  const result = runner.drain();
+  assert.deepEqual(result.started, []);
+  assert.deepEqual(result.blockers.map((b) => b.reason), ['LOAD-HIGH', 'DISK-LOW']);
+});
+
+// ---------- runner parity B: quota fail-closed, drain band, Critical, no-new-claims, coding limit, QUEUE-HOLD, api-key env ----------
+
+const reasonsOf = (ev) => ev.skipped.map((s) => s.reason);
+const reading = (percent, ageMin = 0, extra = {}) => ({ id: 'claude', fiveHour: { percent }, sevenDay: { percent: 0 }, readAt: new Date(Date.now() - ageMin * 60_000).toISOString(), ...extra });
+
+test('quota fails closed: a family with no reading or a stale one is QUOTA-UNKNOWN / QUOTA-STALE, never 0%', () => {
+  const unread = [{ id: 'claude', fiveHour: null, sevenDay: null, readAt: null }];
+  assert.deepEqual(reasonsOf(evalWith([todo('ok')], { usage: { cards: unread } })), ['QUOTA-UNKNOWN']);
+  assert.deepEqual(reasonsOf(evalWith([todo('ok')], { usage: { cards: [] } })), ['QUOTA-UNKNOWN'], 'a family with its Token Checkup off is not listed');
+  assert.deepEqual(reasonsOf(evalWith([todo('ok')], { usage: { cards: [{ id: 'claude', fiveHour: { percent: 1 }, sevenDay: null }] } })), ['QUOTA-UNKNOWN'], 'a figure with no readAt');
+  const old = evalWith([todo('ok')], { usage: { cards: [reading(5, 31)] } });
+  assert.deepEqual([old.candidate, old.skipped[0].reason, old.skipped[0].family], [null, 'QUOTA-STALE', 'claude']);
+  assert.ok(old.skipped[0].readAt);
+  assert.equal(evalWith([todo('ok')], { usage: { cards: [reading(5, 29)] } }).candidate.id, 'ok');
+  // An API-key family has no quota to read; with both quota gates off nothing needs reading.
+  assert.equal(evalWith([todo('ok')], { usage: { cards: [{ id: 'claude', authMode: 'api-key', fiveHour: null, sevenDay: null }] } }).candidate.id, 'ok');
+  assert.equal(evalWith([todo('ok')], { usage: { cards: [] }, conditions: { quotaMaxPercent: null, quotaDrainPercent: null } }).candidate.id, 'ok');
+  // Only one of the two windows (a plan with one window) is still a reading.
+  assert.equal(evalWith([todo('ok')], { usage: { cards: [{ id: 'claude', fiveHour: null, sevenDay: { percent: 3 }, readAt: new Date().toISOString() }] } }).candidate.id, 'ok');
+});
+
+test('the drain band and 95% skip: Critical passes every quota gate while normal cards are skipped and non-quota gates still apply', () => {
+  const at = (p, o = {}) => evalWith([todo('ok')], { usage: { cards: [reading(p)] }, ...o });
+  assert.equal(at(80).candidate.id, 'ok', 'the band is "over 80"');
+  const drained = at(81);
+  assert.deepEqual([drained.candidate, drained.skipped[0].reason, drained.skipped[0].value, drained.skipped[0].limit], [null, 'QUOTA-DRAIN', 81, 80]);
+  assert.equal(at(81, { conditions: { quotaDrainPercent: 90 } }).candidate.id, 'ok');
+  assert.equal(at(99, { conditions: { quotaDrainPercent: null, quotaMaxPercent: null } }).candidate.id, 'ok');
+  assert.equal(at(95).skipped[0].reason, 'QUOTA', 'at 95% a normal card is skipped with QUOTA');
+
+  const critical = (extra) => [todo('c', { priority: 'critical' }), todo('n', { createdAt: '2026-11-24T00:00:00Z' }), ...(extra ?? [])];
+  const band = evalWith(critical(), { usage: { cards: [reading(88)] } });
+  assert.equal(band.candidate.id, 'c', 'a drained family still takes the Critical card');
+  assert.deepEqual(band.skipped.map((s) => [s.id, s.reason]), [['n', 'QUOTA-DRAIN']]);
+  assert.equal(evalWith(critical(), { usage: { cards: [] } }).candidate.id, 'c', 'Critical passes an unread quota');
+  for (const pct of [95, 96, 100]) {
+    const over = evalWith(critical(), { usage: { cards: [reading(pct)] } });
+    assert.equal(over.candidate.id, 'c', `Critical passes QUOTA at ${pct}%`);
+    assert.deepEqual(over.skipped.map((s) => [s.id, s.reason, s.value, s.limit]), [['n', 'QUOTA', pct, 95]], `normal is still skipped at ${pct}%`);
+  }
+  assert.equal(evalWith([todo('c', { priority: 'critical' })], { usage: { cards: [reading(96, 40)] } }).candidate.id, 'c', 'Critical passes a stale >=95% reading too');
+  // Non-quota gates still apply to Critical cards.
+  const capped = evalWith([todo('c', { priority: 'critical' })], { usage: { cards: [reading(96)] }, conditions: { familyCaps: { claude: 1 } }, activeRuns: [{ kind: 'verifier', family: 'claude' }] });
+  assert.deepEqual([capped.candidate, capped.skipped[0].reason], [null, 'FAMILY-CAP']);
+  const noEnv = evalWith([todo('c', { priority: 'critical' })], { usage: { cards: [reading(96)] }, authKeyMissing: (f) => (f === 'claude' ? 'ANTHROPIC_API_KEY' : null) });
+  assert.deepEqual([noEnv.candidate, noEnv.skipped[0].reason], [null, 'AUTHMODE-NOENV']);
+  // Another family's card goes on while this one drains.
+  const mixed = evalWith([todo('cl'), todo('cx', { codingModel: 'gpt-6.1-sol' })], { usage: { cards: [reading(90), reading(10, 0, { id: 'codex' })] }, supported: ['claude', 'codex'] });
+  assert.deepEqual([mixed.candidate.id, reasonsOf(mixed)], ['cx', ['QUOTA-DRAIN']]);
+});
+
+test('no-new-claims mode and the claim budget block Drain only; the Start button is the owner\'s own choice', () => {
+  const off = evalWith([todo('ok')], { conditions: { claimNew: false } });
+  assert.deepEqual([off.candidate, off.blockers.map((b) => b.reason)], [null, ['NO-NEW-CLAIMS']]);
+  assert.equal(evalWith([todo('ok')], { conditions: { claimNew: false }, drain: false }).candidate.id, 'ok');
+  assert.deepEqual(evalWith([todo('ok')], { conditions: { claimBudget: 0 } }).blockers.map((b) => b.reason), ['CLAIM-BUDGET']);
+  assert.equal(evalWith([todo('ok')], { conditions: { claimBudget: 1 } }).candidate.id, 'ok');
+  assert.equal(evalWith([todo('ok')], { conditions: { claimBudget: 0 }, drain: false }).candidate.id, 'ok');
+});
+
+test('coding limit: CODING-FULL counts the board\'s coding slot; reviewers do not count toward maxParallel; QUEUE-HOLD past 3 queued', () => {
+  const inState = (id, status, extra = {}) => ({ id, title: id, status, priority: 'normal', repository: 'org/app', createdAt: '2026-11-23T00:00:00Z', ...extra });
+  const full = evalWith([todo('ok'), inState('a', 'explore'), inState('b', 'implement'), inState('q', 'plan', { queuedAt: 'x' }), inState('v', 'verify')], { limits: { coding: 2 } });
+  assert.deepEqual([full.candidate, full.blockers], [null, [{ reason: 'CODING-FULL', value: 2, limit: 2 }]], 'a queued card and a verify card hold no coding slot');
+  assert.equal(evalWith([todo('ok'), inState('a', 'explore')], { limits: { coding: 2 } }).candidate.id, 'ok');
+  assert.equal(evalWith([todo('ok'), inState('a', 'explore')], { limits: { coding: null } }).candidate.id, 'ok');
+
+  const reviewers = [{ kind: 'reviewer', family: 'claude' }, { kind: 'verifier', family: 'claude' }];
+  assert.equal(evalWith([todo('ok')], { activeRuns: reviewers }).candidate.id, 'ok', 'a reviewer and a Verifier do not use a coding slot');
+  assert.deepEqual(evalWith([todo('ok')], { activeRuns: [{ kind: 'coder', family: 'claude' }, {}] }).blockers.map((b) => [b.reason, b.value]), [['MAX-PARALLEL', 2]]);
+
+  const queued = (n, status) => Array.from({ length: n }, (_, i) => inState(`${status}${i}`, status, { queuedAt: 'x' }));
+  assert.equal(evalWith([todo('ok'), ...queued(3, 'verify')]).candidate.id, 'ok', 'three queued is the limit, not over it');
+  const hold = evalWith([todo('ok'), todo('crit', { priority: 'critical' }), ...queued(4, 'pr')]);
+  assert.deepEqual([hold.candidate, hold.blockers], [null, [{ reason: 'QUEUE-HOLD', state: 'pr', value: 4, limit: 3 }]], 'Critical is held too');
+  assert.equal(evalWith([todo('ok'), ...queued(9, 'pr')], { conditions: { queueHold: null } }).candidate.id, 'ok');
+});
+
+test('QUEUE-FULL: the board queue limit (Settings) blocks a claim once that many cards are queued in all states, as store.book() would', () => {
+  const inState = (id, status, extra = {}) => ({ id, title: id, status, priority: 'normal', repository: 'org/app', createdAt: '2026-11-23T00:00:00Z', ...extra });
+  const tasks = [todo('ok'), inState('p1', 'pr', { queuedAt: 'x' }), inState('v1', 'verify', { queuedAt: 'x' }), inState('gone', 'pr', { queuedAt: 'x', deletedAt: 'y' })];
+  const full = evalWith(tasks, { queueLimit: 2 });
+  assert.deepEqual([full.candidate, full.blockers], [null, [{ reason: 'QUEUE-FULL', value: 2, limit: 2 }]], 'a deleted card does not count');
+  assert.equal(evalWith(tasks, { queueLimit: 3 }).candidate.id, 'ok');
+  assert.equal(evalWith(tasks, { queueLimit: null }).candidate.id, 'ok');
+  assert.deepEqual(evalWith(tasks, { queueLimit: 2, drain: false, overrideHold: true }).blockers.map((b) => b.reason), ['QUEUE-FULL'], 'the store refuses past it, so no override skips it');
+});
+
+test('overrideHold skips QUEUE-HOLD only on an owner Start (drain: false); Drain and other blockers still hold', () => {
+  const inState = (id, status, extra = {}) => ({ id, title: id, status, priority: 'normal', repository: 'org/app', createdAt: '2026-11-23T00:00:00Z', ...extra });
+  const queued = (n, status) => Array.from({ length: n }, (_, i) => inState(`${status}${i}`, status, { queuedAt: 'x' }));
+  const heldTasks = [todo('ok'), ...queued(4, 'verify')];
+
+  // Without overrideHold, manual Start is still held by QUEUE-HOLD.
+  const noOverride = evalWith(heldTasks, { drain: false });
+  assert.deepEqual([noOverride.candidate, noOverride.blockers.map((b) => b.reason)], [null, ['QUEUE-HOLD']]);
+
+  // With overrideHold and drain: false, QUEUE-HOLD is skipped.
+  const allowed = evalWith(heldTasks, { drain: false, overrideHold: true });
+  assert.deepEqual([allowed.candidate?.id, allowed.blockers], ['ok', []]);
+
+  // Drain (drain: true, the default) never honors overrideHold.
+  const drainHeld = evalWith(heldTasks, { drain: true, overrideHold: true });
+  assert.deepEqual([drainHeld.candidate, drainHeld.blockers.map((b) => b.reason)], [null, ['QUEUE-HOLD']]);
+
+  // Other blockers still block even with overrideHold: true.
+  const highLoad = evalWith(heldTasks, { drain: false, overrideHold: true, load: 25 });
+  assert.deepEqual([highLoad.candidate, highLoad.blockers.map((b) => b.reason)], [null, ['LOAD-HIGH']]);
+
+  const lowDisk = evalWith(heldTasks, { drain: false, overrideHold: true, freeDiskGb: 2 });
+  assert.deepEqual([lowDisk.candidate, lowDisk.blockers.map((b) => b.reason)], [null, ['DISK-LOW']]);
+
+  const maxPar = evalWith(heldTasks, { drain: false, overrideHold: true, activeRuns: [{ kind: 'coder', family: 'claude' }, { kind: 'coder', family: 'claude' }] });
+  assert.deepEqual([maxPar.candidate, maxPar.blockers.map((b) => b.reason)], [null, ['MAX-PARALLEL']]);
+
+  const codingFull = evalWith([...heldTasks, inState('c1', 'explore'), inState('c2', 'implement')], { drain: false, overrideHold: true, limits: { coding: 2 } });
+  assert.deepEqual([codingFull.candidate, codingFull.blockers.map((b) => b.reason)], [null, ['CODING-FULL']]);
+
+  // Per-card skips (quota, HOLD, etc.) still apply even with overrideHold: true.
+  const highQuota = evalWith(heldTasks, { drain: false, overrideHold: true, usage: { cards: [reading(96)] } });
+  assert.deepEqual([highQuota.candidate, highQuota.blockers, highQuota.skipped.map((s) => s.reason)], [null, [], ['QUOTA']]);
+
+  const drainQuota = evalWith(heldTasks, { drain: false, overrideHold: true, usage: { cards: [reading(85)] } });
+  assert.deepEqual([drainQuota.candidate, drainQuota.blockers, drainQuota.skipped.map((s) => s.reason)], [null, [], ['QUOTA-DRAIN']]);
+
+  const onHoldCard = evalWith([todo('ok', { description: 'HOLD: wait' }), ...queued(4, 'verify')], { drain: false, overrideHold: true });
+  assert.deepEqual([onHoldCard.candidate, onHoldCard.blockers, onHoldCard.skipped.map((s) => s.reason)], [null, [], ['HOLD']]);
+});
+
+test('AUTHMODE-NOENV: an api-key family without its env var is never claimed, and the reason names the variable', () => {
+  const missing = (f) => (f === 'claude' ? 'ANTHROPIC_API_KEY' : null);
+  const ev = evalWith([todo('ok')], { authKeyMissing: missing });
+  assert.deepEqual([ev.candidate, ev.skipped[0].reason, ev.skipped[0].family, ev.skipped[0].env], [null, 'AUTHMODE-NOENV', 'claude', 'ANTHROPIC_API_KEY']);
+  assert.equal(evalWith([todo('ok')], { authKeyMissing: () => null }).candidate.id, 'ok');
+});
+
+test('the new claim conditions are stored, shown in GET and refuse bad values', () => {
+  const store = openStore(':memory:');
+  const c = readConditions(store);
+  assert.deepEqual([c.quotaDrainPercent, c.claimNew, c.claimBudget, c.queueHold], [80, true, null, 3]);
+  const got = updateConditions(store, { quotaDrainPercent: 70, claimNew: false, claimBudget: 5, queueHold: null });
+  assert.deepEqual([got.quotaDrainPercent, got.claimNew, got.claimBudget, got.queueHold], [70, false, 5, null]);
+  for (const bad of [{ quotaDrainPercent: 0 }, { quotaDrainPercent: 101 }, { claimNew: 'no' }, { claimBudget: -1 }, { claimBudget: 1.5 }, { queueHold: -1 }]) {
+    assert.throws(() => updateConditions(store, bad), ValidationError, JSON.stringify(bad));
+  }
+  assert.equal(readConditions(store).claimBudget, 5);
+});
+
+test('reviewerPlan: a Codex or AGY prModel falls back to Opus at its default effort, with a note', () => {
+  assert.deepEqual(reviewerPlan({}), { model: 'claude-opus-5-5', effort: undefined });
+  assert.deepEqual(reviewerPlan({ prModel: 'claude-sonnet-5-5', prEffort: 'high' }), { model: 'claude-sonnet-5-5', effort: 'high' });
+  for (const prModel of ['gpt-6.1-sol', 'gemini-3.8-flash']) {
+    const plan = reviewerPlan({ prModel, prEffort: 'high' });
+    assert.deepEqual([plan.model, plan.effort], ['claude-opus-5-5', undefined]);
+    assert.match(plan.note, new RegExp(`prModel ${prModel} is not a Claude model`));
+  }
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A Token Checkup that answers after a moment, like the real one.
+const unread = () => ({ id: 'claude', fiveHour: null, sevenDay: null, readAt: null });
+const slowUsage = (percent) => {
+  const cards = [unread()];
+  return { refreshes: 0, get: () => ({ cards }), pending: () => null, refresh() { this.refreshes += 1; return sleep(20).then(() => { cards[0] = reading(percent); }); } };
+};
+
+test('drain waits one tick for an unread quota instead of claiming, and asks for a Token Checkup at most every 30 s', async () => {
+  const usage = slowUsage(10);
+  const { runner, store, stopAll } = await board({ usage });
+  store.create({ title: 'one', repository: 'org/app' });
+  const first = runner.drain(); // nothing read yet: no claim, a Token Checkup is asked for
+  assert.deepEqual([first.started, first.skipped.map((s) => s.reason), usage.refreshes], [[], ['QUOTA-UNKNOWN'], 1]);
+  await sleep(60);
+  assert.equal(runner.drain().started.length, 1, 'the next tick has the reading');
+  usage.get().cards[0] = unread(); // lost again: asking within 30 s of the last time is throttled
+  assert.equal(runner.refreshIfStale(), null);
+  assert.equal(usage.refreshes, 1);
+  stopAll();
+});
+
+test('dry-run awaits the Token Checkup when a todo card\'s quota is unread, so it answers with the real reason', async () => {
+  const { call, store } = await board({ usage: slowUsage(90) });
+  store.create({ title: 'one', repository: 'org/app' });
+  const dry = (await call('POST', '/claim/dry-run', {})).body;
+  assert.deepEqual(dry.skipped.map((s) => [s.reason, s.value]), [['QUOTA-DRAIN', 90]], 'not QUOTA-UNKNOWN: the reading was awaited');
+});
+
+// A card in `verify` whose Coder already handed it over, with no agent on it: what Drain's Verifier start looks for.
+function verifyDueCard(store, title) {
+  const { id } = store.create({ title, repository: 'org/app' });
+  const agentId = `ct:${id.slice(0, 8)}`;
+  store.claimById(id, { agentId });
+  for (let i = 0; i < 3; i++) store.advance(id, { agentId });
+  store.saveRun({ id: `run-${id}`, taskId: id, kind: 'coder', agentId, round: 1, status: 'exited', family: 'claude', startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });
+  assert.equal(store.get(id).status, 'verify');
+  return id;
+}
+
+test('no-new-claims: Drain still starts the Verifier and the review of cards in flight, and claims no Todo card', async () => {
+  const { call, runner, store, stopAll } = await board();
+  const verifying = verifyDueCard(store, 'in verify');
+  const reviewing = (await call('POST', '/tasks', { title: 'in pr', repository: 'org/app' })).body.id;
+  store.update(reviewing, { status: 'pr', pullRequestNumber: 21 });
+  const waiting = (await call('POST', '/tasks', { title: 'todo', repository: 'org/app' })).body.id;
+  await call('PATCH', '/claim-conditions', { claimNew: false, maxParallel: 3 });
+  const r = runner.drain();
+  assert.deepEqual([r.verifies, r.reviews, r.started, r.blockers.map((x) => x.reason)], [[verifying], [reviewing], [], ['NO-NEW-CLAIMS']]);
+  assert.equal(store.get(waiting).status, 'todo');
+  const dry = (await call('POST', '/claim/dry-run', {})).body;
+  assert.deepEqual([dry.candidate, dry.blockers.map((x) => x.reason)], [null, ['NO-NEW-CLAIMS']]);
+  await call('PATCH', '/claim-conditions', { claimNew: true });
+  assert.deepEqual(runner.drain().started, [waiting], 'with the mode off again the card is claimed');
+  stopAll();
+});
+
+test('claim budget: each Drain claim spends one, at 0 Drain claims no more; the Start button is not limited', async () => {
+  const { call, runner, store, stopAll } = await board();
+  await call('PATCH', '/claim-conditions', { claimBudget: 1, maxParallel: 5 });
+  const [a, b, c] = ['one', 'two', 'three'].map((title) => store.create({ title, repository: 'org/app' }).id);
+  const spent = runner.drain();
+  assert.deepEqual([spent.started, spent.blockers.map((x) => x.reason)], [[a], ['CLAIM-BUDGET']]);
+  assert.equal((await call('GET', '/claim-conditions')).body.claimBudget, 0);
+  assert.deepEqual(runner.drain().started, []);
+  assert.equal(store.get(b).status, 'todo');
+  assert.equal((await call('POST', `/tasks/${c}/start`, {})).status, 201);
+  await call('PATCH', '/claim-conditions', { claimBudget: null });
+  assert.deepEqual(runner.drain().started, [b]);
+  stopAll();
+});
+
+test('Coders at maxParallel never keep a Verifier or a reviewer from starting', async () => {
+  for (const step of ['verify', 'review']) {
+    const { call, runner, store, stopAll } = await board();
+    await call('PATCH', '/claim-conditions', { maxParallel: 1 });
+    const coding = store.create({ title: 'coding', repository: 'org/app' }).id;
+    assert.deepEqual(runner.drain().started, [coding]);
+    let due;
+    if (step === 'verify') due = verifyDueCard(store, 'verify due');
+    else {
+      due = store.create({ title: 'pr', repository: 'org/app' }).id;
+      store.update(due, { status: 'pr', pullRequestNumber: 22 });
+    }
+    const r = runner.drain();
+    assert.deepEqual(step === 'verify' ? r.verifies : r.reviews, [due], step);
+    assert.equal(store.get(coding).status, 'explore', 'the one Coder is still running');
+    stopAll();
+  }
+});
+
+test('a card passed over for an unread quota is the only one that asks for a Token Checkup; a family with no Token Checkup is never refreshed', async () => {
+  const usage = slowUsage(10);
+  const { runner, store } = await board({ usage });
+  store.create({ title: 'held', repository: 'org/app', description: 'HOLD: ask me' });
+  store.create({ title: 'crit', repository: 'org/app', priority: 'critical', codingModel: 'gemini-3.8-flash' });
+  assert.equal(runner.refreshIfStale(), null, 'a HOLD card and an unlisted-family Critical card do not ask');
+  assert.equal(usage.refreshes, 0);
+  const off = (await board({ usage: { get: () => ({ cards: [reading(5)] }), refresh() { off.asked = true; }, pending: () => null } }));
+  off.store.create({ title: 'agy', repository: 'org/app', codingModel: 'gemini-3.8-flash' });
+  const ev = off.runner.evaluate();
+  assert.deepEqual(ev.skipped.map((x) => [x.reason, x.family, x.listed]), [['QUOTA-UNKNOWN', 'agy-gemini', false]]);
+  assert.match(ev.skipped[0].message, /Settings → Models/);
+  assert.equal(off.runner.refreshIfStale(), null);
+  assert.equal(off.asked, undefined);
+});
+
+test('a refresh that does not fix an unread quota backs off instead of running every tick', async () => {
+  const usage = { refreshes: 0, get: () => ({ cards: [unread()] }), refresh() { this.refreshes += 1; return Promise.resolve(); }, pending: () => null };
+  const { runner, store } = await board({ usage });
+  store.create({ title: 'one', repository: 'org/app' });
+  for (let i = 0; i < 5; i++) { runner.drain(); await sleep(5); }
+  assert.equal(usage.refreshes, 1, 'the four later ticks waited');
+});
+
+test('Start\'s 409 names the whole reason: the env var, the queued state, the message', async () => {
+  const { OPENAI_API_KEY, ...without } = process.env;
+  const { call, store } = await board({ env: without });
+  await call('PATCH', '/settings', { authModes: { codex: 'api-key' } });
+  const card = store.create({ title: 'codex', repository: 'org/app', codingModel: 'gpt-6.1-sol' }).id;
+  assert.match((await call('POST', `/tasks/${card}/start`, {})).body.error, /AUTHMODE-NOENV codex OPENAI_API_KEY/);
+  await call('PATCH', '/settings', { authModes: { codex: 'subscription' } });
+  await call('PATCH', '/settings', { limits: { verify: 1 } });
+  for (let i = 0; i < 5; i++) { // the first fills the verify slot, the other four queue behind it
+    const { id } = store.create({ title: `q${i}`, repository: 'org/app' });
+    store.claimById(id, { agentId: `a${i}` });
+    for (let n = 0; n < 3; n++) store.advance(id, { agentId: `a${i}` });
+  }
+  assert.equal(store.list().filter((t) => t.queuedAt).length, 4);
+  assert.match((await call('POST', `/tasks/${card}/start`, {})).body.error, /QUEUE-HOLD verify 4\/3/);
+});
+
+test('POST /api/tasks/:id/start overrideHold starts one card past QUEUE-HOLD only; other blockers and Drain stay held', async () => {
+  let load = 1;
+  let freeDiskGb = 500;
+  let quotaPercent = 10;
+  const { call, runner, store, stopAll } = await board({
+    probes: { load: () => load, freeDiskGb: () => freeDiskGb },
+    usage: { get: () => ({ cards: [reading(quotaPercent)] }), refresh() {}, pending: () => null },
+  });
+  await call('PATCH', '/settings', { limits: { verify: 1 } });
+  await call('PATCH', '/claim-conditions', { maxParallel: 2 });
+  // Fill verify + 4 queued -> triggers QUEUE-HOLD (4 > 3).
+  for (let i = 0; i < 5; i++) {
+    const { id } = store.create({ title: `q${i}`, repository: 'org/app' });
+    store.claimById(id, { agentId: `a${i}` });
+    for (let n = 0; n < 3; n++) store.advance(id, { agentId: `a${i}` });
+  }
+  const c1 = store.create({ title: 'approved one', repository: 'org/app' }).id;
+  const c2 = store.create({ title: 'second todo', repository: 'org/app' }).id;
+
+  // Non-boolean overrideHold is rejected with 400.
+  assert.equal((await call('POST', `/tasks/${c1}/start`, { overrideHold: 'yes' })).status, 400);
+
+  // Without overrideHold, Start is rejected with 409 QUEUE-HOLD.
+  const denied = await call('POST', `/tasks/${c1}/start`, {});
+  assert.equal(denied.status, 409);
+  assert.deepEqual(denied.body.blockers.map((b) => b.reason), ['QUEUE-HOLD']);
+
+  // Drain does not start anything under QUEUE-HOLD.
+  const d1 = runner.drain();
+  assert.deepEqual([d1.started, d1.blockers.map((b) => b.reason)], [[], ['QUEUE-HOLD']]);
+
+  // Other blockers (LOAD-HIGH, DISK-LOW, QUOTA) still reject even with overrideHold: true.
+  load = 25;
+  const loadBlocked = await call('POST', `/tasks/${c1}/start`, { overrideHold: true });
+  assert.equal(loadBlocked.status, 409);
+  assert.deepEqual(loadBlocked.body.blockers.map((b) => b.reason), ['LOAD-HIGH']);
+  load = 1;
+
+  freeDiskGb = 2;
+  const diskBlocked = await call('POST', `/tasks/${c1}/start`, { overrideHold: true });
+  assert.equal(diskBlocked.status, 409);
+  assert.deepEqual(diskBlocked.body.blockers.map((b) => b.reason), ['DISK-LOW']);
+  freeDiskGb = 500;
+
+  quotaPercent = 96;
+  const quotaBlocked = await call('POST', `/tasks/${c1}/start`, { overrideHold: true });
+  assert.equal(quotaBlocked.status, 409);
+  assert.deepEqual([quotaBlocked.body.blockers, quotaBlocked.body.skipped.map((s) => s.reason)], [[], ['QUOTA']]);
+  quotaPercent = 10;
+
+  // With only QUEUE-HOLD active, overrideHold: true starts this one card.
+  const started = await call('POST', `/tasks/${c1}/start`, { overrideHold: true });
+  assert.equal(started.status, 201);
+  assert.equal(store.get(c1).status, 'explore');
+
+  // Override is one-shot: Drain still refuses to claim c2, and plain Start on c2 still fails with QUEUE-HOLD.
+  const d2 = runner.drain();
+  assert.deepEqual([d2.started, d2.blockers.map((b) => b.reason)], [[], ['QUEUE-HOLD']]);
+  assert.equal(store.get(c2).status, 'todo');
+  assert.equal((await call('POST', `/tasks/${c2}/start`, {})).status, 409);
+
+  // MAX-PARALLEL still blocks even with overrideHold: true.
+  await call('PATCH', '/claim-conditions', { maxParallel: 1 });
+  const parBlocked = await call('POST', `/tasks/${c2}/start`, { overrideHold: true });
+  assert.equal(parBlocked.status, 409);
+  assert.deepEqual(parBlocked.body.blockers.map((b) => b.reason), ['MAX-PARALLEL']);
+  stopAll();
+});
+
+test('isQueueHoldOnly and dialog Start anyway (QUEUE-HOLD only) button wiring', () => {
+  assert.equal(isQueueHoldOnly({ blockers: [{ reason: 'QUEUE-HOLD', state: 'verify', value: 4, limit: 3 }], skipped: [] }, 't1'), true);
+  assert.equal(isQueueHoldOnly({ blockers: [{ reason: 'QUEUE-HOLD' }, { reason: 'QUEUE-HOLD' }], skipped: [] }, 't1'), true);
+  assert.equal(isQueueHoldOnly({ blockers: [{ reason: 'QUEUE-HOLD' }, { reason: 'LOAD-HIGH' }], skipped: [] }, 't1'), false);
+  assert.equal(isQueueHoldOnly({ blockers: [{ reason: 'QUEUE-HOLD' }], skipped: [{ id: 't1', reason: 'QUOTA' }] }, 't1'), false);
+  assert.equal(isQueueHoldOnly({ blockers: [{ reason: 'QUEUE-HOLD' }], skipped: [{ id: 'other', reason: 'QUOTA' }] }, 't1'), true);
+  assert.equal(isQueueHoldOnly({ blockers: [], skipped: [{ id: 't1', reason: 'HOLD' }] }, 't1'), false);
+  assert.equal(isQueueHoldOnly(null, 't1'), false);
+
+  const html = readFileSync(join(import.meta.dirname, '..', 'public', 'index.html'), 'utf8');
+  const app = readFileSync(join(import.meta.dirname, '..', 'public', 'app.js'), 'utf8');
+  assert.match(html, /id="start-override"[^>]*>Start anyway \(QUEUE-HOLD only\)<\/button>/);
+  assert.match(app, /overrideHold:\s*true/);
+  const startRoute = ROUTES.find((r) => r.method === 'post' && r.path === '/api/tasks/{id}/start');
+  assert.match(startRoute.body, /overrideHold/);
+});
+
+test('drain starts the reviews of Critical cards first', async () => {
+  const { call, runner, store, stopAll } = await board();
+  await call('PATCH', '/claim-conditions', { maxParallel: 1 });
+  const ids = [];
+  for (const [title, priority] of [['old normal', 'normal'], ['new critical', 'critical']]) {
+    const id = (await call('POST', '/tasks', { title, priority, repository: 'org/app' })).body.id;
+    store.update(id, { status: 'pr', pullRequestNumber: 10 + ids.length });
+    ids.push(id);
+  }
+  assert.deepEqual(runner.drain().reviews, [ids[1]]);
+  stopAll();
+});
+
+test('a Codex prModel runs the reviewer on Opus at its default effort and the run says why', async () => {
+  const { call, runner, store, stopAll } = await board();
+  const id = (await call('POST', '/tasks', { title: 'codex pr model', repository: 'org/app', prModel: 'gpt-6.1-sol', prEffort: 'high' })).body.id;
+  store.update(id, { status: 'pr', pullRequestNumber: 31 });
+  const run = runner.review(id);
+  assert.deepEqual([run.model, run.effort, run.family], ['claude-opus-5-5', null, 'claude']);
+  assert.match(run.note, /prModel gpt-6\.1-sol is not a Claude model/);
+  stopAll();
+});
+
+test('AUTHMODE-NOENV: a family set to api-key without its env var does not start; with it, it does', async () => {
+  const { OPENAI_API_KEY, ...without } = process.env;
+  const a = await board({ env: without });
+  await a.call('PATCH', '/settings', { authModes: { codex: 'api-key' } });
+  const card = (await a.call('POST', '/tasks', { title: 'codex api', repository: 'org/app', codingModel: 'gpt-6.1-sol' })).body;
+  const dry = (await a.call('POST', '/claim/dry-run', {})).body;
+  assert.deepEqual(dry.skipped.map((s) => [s.reason, s.family, s.env]), [['AUTHMODE-NOENV', 'codex', 'OPENAI_API_KEY']]);
+  assert.equal(dry.candidate, null);
+  assert.deepEqual(a.runner.drain().started, []);
+  const run = await a.call('POST', `/tasks/${card.id}/run`, {});
+  assert.equal(run.status, 400);
+  assert.match(run.body.error, /AUTHMODE-NOENV codex.*OPENAI_API_KEY/);
+  assert.equal(a.store.get(card.id).status, 'todo', 'the claim was given back');
+
+  const b = await board({ env: { ...without, OPENAI_API_KEY: 'sk-test' } });
+  await b.call('PATCH', '/settings', { authModes: { codex: 'api-key' } });
+  const ok = (await b.call('POST', '/tasks', { title: 'codex api ok', repository: 'org/app', codingModel: 'gpt-6.1-sol' })).body;
+  assert.equal((await b.call('POST', '/claim/dry-run', {})).body.candidate.id, ok.id);
+  a.stopAll();
+  b.stopAll();
+});
+
+test('GET /api/runner: an unread quota is null, not 0%; it lists the coding limit and what blocks a claim', async () => {
+  const { call } = await board({ usage: { get: () => ({ cards: [{ id: 'claude', fiveHour: null, sevenDay: null, readAt: null }, reading(40, 45, { id: 'codex' })] }), refresh() {}, pending: () => null } });
+  await call('PATCH', '/settings', { limits: { coding: 3 } });
+  await call('POST', '/tasks', { title: 'one', repository: 'org/app' });
+  const r = (await call('GET', '/runner')).body;
+  assert.deepEqual(r.quota.map((q) => [q.family, q.percent, q.state]), [['claude', null, 'unknown'], ['codex', 40, 'stale']]);
+  assert.deepEqual([r.codingRunning, r.codingActive, r.codingLimit], [0, 0, 3]);
+  assert.deepEqual(r.claim, { blockers: [], skipped: { 'QUOTA-UNKNOWN': 1 } });
+});
+
+// ---------- auth ----------
+
+test('auth: this machine has full access; others need the read token (GET only) or the write token', () => {
+  const store = openStore(':memory:');
+  const auth = createAuth(store);
+  const { read, write } = store.getConfig('tokens');
+  assert.notEqual(read, write);
+  assert.deepEqual(createAuth(store) && store.getConfig('tokens'), { read, write }); // kept across restarts
+  const req = (addr, headers = {}) => ({ socket: { remoteAddress: addr }, headers });
+  const q = (s = '') => new URLSearchParams(s);
+  assert.equal(auth.check(req('127.0.0.1'), q()).level, 'write');
+  assert.equal(auth.check(req('::ffff:127.0.0.1'), q()).level, 'write');
+  assert.equal(auth.check(req('192.0.2.1'), q()).level, null);
+  assert.equal(auth.check(req('192.0.2.1', { authorization: `Bearer ${read}` }), q()).level, 'read');
+  assert.equal(auth.check(req('192.0.2.1', { cookie: `x=1; ct_token=${write}` }), q()).level, null);
+  assert.equal(auth.check(req('192.0.2.1', { authorization: 'Bearer wrong' }), q()).level, null);
+  // Same character count as a real token but more bytes: refused, never thrown.
+  assert.equal(auth.check(req('192.0.2.1', { authorization: `Bearer ${'é'.repeat(read.length)}` }), q()).level, null);
+  const viaLink = auth.check(req('192.0.2.1'), q(`token=${read}`));
+  assert.equal(viaLink.level, null);
+  const links = auth.links(7001, ['192.0.2.1']);
+  assert.ok(links.read.every((u) => u.startsWith('https://192.0.2.1:7001/pair#')));
+});
+
+test('GET /api/auth answers this machine with the phone links', async () => {
+  const { call } = await board();
+  const links = (await call('GET', '/auth')).body;
+  assert.ok(Array.isArray(links.read) && Array.isArray(links.write));
+});
+
+// ---------- OpenAPI ----------
+
+test('openapi.json lists every route, each route answers on the server, and every call the page makes is listed', async () => {
+  const { call, base, store, stopAll } = await board();
+  const doc = (await call('GET', '/openapi.json')).body;
+  assert.equal(doc.openapi, '3.1.0');
+  assert.equal(Object.values(doc.paths).reduce((n, p) => n + Object.keys(p).length, 0), ROUTES.length);
+
+  // Each route against real ids: a missing route answers 405 or a bare 404 "not found" for a path that exists.
+  const task = (await call('POST', '/tasks', { title: 'routes', repository: 'org/app' })).body;
+  await call('POST', `/tasks/${task.id}/steps`, { step: 1 });
+  const run = (await call('POST', `/tasks/${task.id}/run`, {})).body;
+  const fill = (p) => p.replace('{id}', p.startsWith('/api/runs') ? run.id : task.id).replace('{index}', '0').replace('{job}', 'checkup');
+  for (const r of ROUTES.filter((x) => x.method !== 'delete')) {
+    const res = await fetch(base.replace(/\/api$/, '') + fill(r.path), {
+      method: r.method.toUpperCase(), headers: { 'content-type': 'application/json' }, body: r.method === 'get' ? undefined : '{}',
+    });
+    const body = res.headers.get('content-type') === 'application/json' ? await res.json().catch(() => ({})) : (res.body?.cancel(), {});
+    assert.notEqual(res.status, 405, `${r.method} ${r.path}`);
+    assert.ok(!(res.status === 404 && body.error === 'not found'), `${r.method} ${r.path} is not routed`);
+  }
+  stopAll();
+  assert.ok(store.listRuns().length > 0);
+
+  // The page only calls listed routes.
+  const listed = ROUTES.map((r) => [r.method, new RegExp(`^${r.path.replace(/\{\w+\}/g, '[^/]+')}$`)]);
+  const pageCalls = readdirSync(join(import.meta.dirname, '..', 'public')).filter((f) => f.endsWith('.js'))
+    .flatMap((f) => [...readFileSync(join(import.meta.dirname, '..', 'public', f), 'utf8').matchAll(/api\('(GET|POST|PATCH|DELETE)', [`'](\/[^`'?]*)/g)])
+    .map(([, m, p]) => [m.toLowerCase(), `/api${p.replace(/\$\{[^}]+\}/g, 'x')}`]);
+  assert.ok(pageCalls.length > 5);
+  for (const [m, p] of pageCalls) assert.ok(listed.some(([lm, re]) => lm === m && re.test(p)), `the page calls ${m} ${p}, which is not in ROUTES`);
+});
+
+test('a reading older than the card\'s last quota stop is QUOTA-STALE, so the claim waits for a fresh one', () => {
+  const stop = { status: 'stopped', stopReason: 'quota', round: 1, endedAt: new Date(Date.now() - 60_000).toISOString() };
+  const lastRunOf = () => stop;
+  const conditions = { maxAttempts: 3 };
+  assert.deepEqual(reasonsOf(evalWith([todo('ok', { attemptCount: 1 })], { usage: { cards: [reading(5, 5)] }, lastRunOf, conditions })), ['QUOTA-STALE']);
+  assert.equal(evalWith([todo('ok', { attemptCount: 1 })], { usage: { cards: [reading(5, 0)] }, lastRunOf, conditions }).candidate.id, 'ok', 'a reading after the stop is trusted');
+});
+
+test('a Codex quota refusal through Drain: no instant retry, a fresh reading is asked for, the card waits on QUOTA then goes again', async () => {
+  const refusing = `#!/usr/bin/env node
+console.log(JSON.stringify({ type: 'error', message: 'You’ve hit your usage limit. Try again at 7:56 AM.' }));
+process.exit(1);
+`;
+  let cards = freshCards().map((c) => ({ ...c, readAt: new Date(Date.now() - 60_000).toISOString() }));
+  const usage = { refreshes: 0, get: () => ({ cards }), refresh() { this.refreshes += 1; } };
+  const { store, runner, call } = await board({ usage, fake: refusing });
+  updateConditions(store, { maxAttempts: 2 });
+  const { body: task } = await call('POST', '/tasks', { title: 'refused', repository: 'org/app' });
+  assert.equal(runner.drain().started.length, 1);
+  for (let i = 0; i < 100 && store.listRuns(task.id)[0]?.status === 'running'; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(store.listRuns(task.id)[0].status, 'stopped');
+
+  const again = runner.drain();
+  assert.deepEqual(again.started, [], 'the reading the claim trusted predates the refusal');
+  assert.equal(again.skipped.find((s) => s.id === task.id).reason, 'QUOTA-STALE');
+  assert.ok(usage.refreshes > 0);
+  const held = store.get(task.id);
+  assert.equal(held.attemptCount, 1);
+  assert.equal(held.needsInput, null);
+
+  cards = freshCards(100);
+  assert.equal(runner.drain().skipped.find((s) => s.id === task.id).reason, 'QUOTA');
+  cards = freshCards(0);
+  assert.deepEqual(runner.drain().started, [task.id], 'quota back: the card goes again');
+});

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect to Agents Control</title>
+<p>Connecting to the board…</p>
+<script type="module">
+  const code = location.hash.slice(1);
+  history.replaceState(null, '', '/pair');
+  try {
+    const result = await fetch('/api/auth/pair', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }),
+    });
+    if (!result.ok) throw new Error();
+    location.replace('/');
+  } catch {
+    document.querySelector('p').textContent = 'Unable to connect. Generate a new link on the server machine and try again.';
+  }
+</script>
+</html>
