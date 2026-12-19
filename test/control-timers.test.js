@@ -126,6 +126,7 @@ function setupDrain(patch) {
     close() { this.open = false; this.events.close(); },
   }]));
   const checkbox = { checked: false };
+  const savedDrain = { enabled: false };
   const drain = { enabled: false, intervalSec: 60 };
   const requests = [];
   const timers = elements['cr-timers'];
@@ -146,6 +147,7 @@ function setupDrain(patch) {
     document: { activeElement: null },
     $: (selector) => elements[selector.slice(1)],
     settingsForm: { elements: { 'job-drain': checkbox } },
+    initialSettings: { scheduler: { drain: savedDrain } },
     esc: (text) => text,
     fmtDur: (ms) => `${ms / 1000}s`, fmtEvery: (sec) => `${sec}s`,
     api: async (method, path, body) => {
@@ -161,7 +163,7 @@ function setupDrain(patch) {
     context,
   );
   return {
-    elements, checkbox, requests, timers, target, redraw,
+    elements, checkbox, savedDrain, requests, timers, target, redraw,
     focusCount: () => focusCount,
     focusTimer: () => { context.document.activeElement = { matches: (selector) => !!target.closest(selector) }; },
     blurTimer: () => { context.document.activeElement = null; },
@@ -170,7 +172,7 @@ function setupDrain(patch) {
 }
 
 test('Drain supports keyboard confirmation, redraw, cancellation, and both toggle directions', async () => {
-  const { elements, checkbox, requests, timers, target, redraw, focusCount, focusTimer, blurTimer, submit } = setupDrain();
+  const { elements, checkbox, savedDrain, requests, timers, target, redraw, focusCount, focusTimer, blurTimer, submit } = setupDrain();
   const modal = elements['drain-dialog'];
   const title = elements['drain-title'];
   const confirm = elements['drain-confirm'];
@@ -199,6 +201,7 @@ test('Drain supports keyboard confirmation, redraw, cancellation, and both toggl
   assert.equal(modal.open, false);
   assert.equal(focusCount(), 3);
   assert.equal(checkbox.checked, true);
+  assert.equal(savedDrain.enabled, true);
   assert.match(timers.innerHTML, /aria-label="Disable Drain"[\s\S]*<text[^>]*>1:00<\/text>/);
   assert.deepEqual(requests, [['PATCH', '/scheduler', '{"drain":{"enabled":true}}']]);
 
@@ -207,6 +210,7 @@ test('Drain supports keyboard confirmation, redraw, cancellation, and both toggl
   assert.equal(confirm.textContent, 'Disable');
   await submit();
   assert.equal(checkbox.checked, false);
+  assert.equal(savedDrain.enabled, false);
   assert.match(timers.innerHTML, /aria-label="Enable Drain"[\s\S]*<text[^>]*>off<\/text>/);
   assert.deepEqual(requests[1], ['PATCH', '/scheduler', '{"drain":{"enabled":false}}']);
 });

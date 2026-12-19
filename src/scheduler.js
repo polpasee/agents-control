@@ -61,11 +61,11 @@ export function createScheduler(store, handlers, { autoStart = true, onDrain } =
   };
 
   // { checkup: { intervalSec: 300 }, drain: { enabled: true } }: only what is sent changes.
-  const update = (input) => {
+  const persist = (input) => {
     check(input && typeof input === 'object' && !Array.isArray(input), 'body must be a JSON object');
     const stored = store.getConfig('scheduler') ?? {};
     for (const [job, patch] of Object.entries(input)) {
-      check(job in JOB_DEFAULTS, `unknown job: ${job} (jobs: ${Object.keys(JOB_DEFAULTS).join(', ')})`);
+      check(Object.hasOwn(JOB_DEFAULTS, job), `unknown job: ${job} (jobs: ${Object.keys(JOB_DEFAULTS).join(', ')})`);
       check(patch && typeof patch === 'object' && !Array.isArray(patch), `${job} must be an object`);
       for (const key of Object.keys(patch)) check(key in JOB_DEFAULTS[job], `unknown ${job} setting: ${key}`);
       for (const key of ['enabled', 'keepAwake']) check(patch[key] === undefined || typeof patch[key] === 'boolean', `${job}.${key} must be true or false`);
@@ -74,8 +74,15 @@ export function createScheduler(store, handlers, { autoStart = true, onDrain } =
     }
     for (const [job, patch] of Object.entries(input)) stored[job] = { ...stored[job], ...patch };
     store.setConfig('scheduler', stored);
-    for (const job of Object.keys(input)) arm(job);
-    if ('drain' in input) awake();
+    // The combined Settings save must commit before changing timers or sleep prevention.
+    return () => {
+      for (const job of Object.keys(input)) arm(job);
+      if ('drain' in input) awake();
+    };
+  };
+  const update = (input) => {
+    const apply = persist(input);
+    apply();
     return status();
   };
 
@@ -87,6 +94,7 @@ export function createScheduler(store, handlers, { autoStart = true, onDrain } =
 
   return {
     status,
+    persist,
     update,
     known,
     start: (job) => update({ [job]: { enabled: true } }),

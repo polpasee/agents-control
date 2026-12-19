@@ -45,6 +45,16 @@ class HttpError extends Error {
   }
 }
 
+function checkExpected(task, expected) {
+  if (expected === undefined || !task) return;
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected)) throw new ValidationError('expected must be an object');
+  for (const [field, value] of Object.entries(expected)) {
+    if ((task[field] ?? '') !== value) {
+      throw new HttpError(409, 'This task changed elsewhere. Copy your edits and reopen the card to review the latest version.');
+    }
+  }
+}
+
 // Requiring a JSON content type means a cross-origin page cannot write without a CORS
 // preflight, which this server never approves.
 async function readJson(req) {
@@ -253,9 +263,17 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
       if (resource === 'settings') {
         if (req.method === 'GET') return send(res, 200, store.getSettings());
         if (req.method === 'PATCH') {
-          const settings = store.updateSettings(await readJson(req));
+          const { scheduler: jobs, claimConditions, ...changes } = await readJson(req);
+          if (jobs !== undefined && !scheduler) throw new HttpError(501, 'scheduler is not enabled');
+          const applySchedule = store.transaction(() => {
+            if (Object.keys(changes).length || (jobs === undefined && claimConditions === undefined)) store.updateSettings(changes);
+            const apply = jobs === undefined ? null : scheduler.persist(jobs);
+            if (claimConditions !== undefined) updateConditions(store, claimConditions);
+            return apply;
+          });
+          applySchedule?.();
           usage.refresh();
-          return send(res, 200, settings);
+          return send(res, 200, store.getSettings());
         }
         return send(res, 405, { error: 'method not allowed' });
       }
@@ -317,6 +335,7 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
             throw new ValidationError('overrideHold must be true or false');
           }
           await runner.refreshIfStale(store.list().filter((t) => t.id === id));
+          checkExpected(store.get(id), body?.expected);
           const out = runner.start(id, { overrideHold: body?.overrideHold === true });
           if (out === null) return send(res, 404, { error: 'not found' });
           if (out.run) return send(res, 201, out.run);
@@ -379,7 +398,13 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         }
       } else if (!sub) {
         if (req.method === 'GET') task = store.get(id);
-        else if (req.method === 'PATCH') task = store.update(id, await readJson(req));
+        else if (req.method === 'PATCH') {
+          const body = await readJson(req);
+          task = store.transaction(() => {
+            if (body.expected !== undefined) checkExpected(store.get(id), body.expected);
+            return store.update(id, body);
+          });
+        }
         else if (req.method === 'DELETE') return store.delete(id) ? send(res, 204) : send(res, 404, { error: 'not found' });
       } else if (sub === 'steps') {
         if (!index && req.method === 'POST') {

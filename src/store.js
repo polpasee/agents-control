@@ -339,6 +339,19 @@ export function openStore(path) {
   };
 
   return {
+    // Synchronous only. Reserve the writer before reading values used for a conditional edit.
+    transaction(write) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const result = write();
+        db.exec('COMMIT');
+        return result;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
+
     // queuePosition: 1, 2, ... in the order promote() takes a slot's queue; null for an active card.
     list: () => {
       releaseExpired(Date.now());
