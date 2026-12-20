@@ -9,6 +9,45 @@ import { createScheduler } from '../src/scheduler.js';
 import { readConditions } from '../src/conditions.js';
 import { stubUsage } from './helpers.js';
 
+test('drafts recover only edited fields, keep the original conflict check and clear on discard', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const tab = new Map();
+  const context = {
+    editingId: 'one', changes, initialValues: { title: 'First', description: 'Old' },
+    originalTask: { title: 'First', description: 'Old' }, taskValues: () => ({ title: 'First', description: 'Draft' }),
+    form: { elements: { title: { value: 'New title' }, description: {} } }, $: () => ({}), createKey: null,
+    sessionStorage: { getItem: k => tab.get(k) ?? null, setItem: (k, v) => tab.set(k, v), removeItem: k => tab.delete(k) },
+  };
+  const draft = runInNewContext(app.slice(app.indexOf('const draftKey ='), app.indexOf('function requestClose')) +
+    '\n({storeDraft, restoreDraft, clearDraft})', context);
+  assert.ok(draft.storeDraft());
+  context.editingId = 'other';
+  draft.restoreDraft();
+  assert.equal(context.form.elements.description.value, undefined);
+  context.editingId = 'one';
+  context.originalTask = { title: 'New title', description: 'Concurrent' };
+  draft.restoreDraft();
+  assert.equal(context.form.elements.description.value, 'Draft');
+  assert.equal(context.form.elements.title.value, 'New title');
+  assert.equal(context.originalTask.description, 'Old');
+  draft.clearDraft();
+  assert.equal(tab.size, 0);
+});
+
+test('manual performance shows a setup link instead of a pending GitHub request', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const chart = {}, label = {};
+  const render = runInNewContext(app.match(/function renderPrsChart\(data\) \{[\s\S]*?\n\}/)[0] + '\nrenderPrsChart',
+    { $: key => key === '#prs-chart' ? chart : { closest: () => label } });
+  render(null);
+  assert.match(chart.innerHTML, /manual mode/);
+  assert.match(chart.innerHTML, /href="#setting"/);
+  assert.equal(label.hidden, true);
+  render({ errors: [], checkedAt: null });
+  assert.match(chart.innerHTML, /Reading/);
+  assert.equal(label.hidden, false);
+});
+
 test('stop confirmation is bound to the action, task, run and four-second window', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const buttons = {};
@@ -41,7 +80,7 @@ test('the dialog saves before Start, stops on failed save and keeps the saved ve
   const context = {
     form: { reportValidity: () => true, elements: { status: { value: 'todo' } } }, dialog: { open: true }, editingId: 'demo',
     originalTask: original, initialValues: original, taskValues: () => edited, changes,
-    $: () => ({}), updateStartLabel() {}, showToast() {}, isQueueHoldOnly: () => true,
+    $: () => ({}), updateStartLabel() {}, clearDraft() {}, showToast() {}, isQueueHoldOnly: () => true,
     api: async (method, path, body) => {
       calls.push([method, path, structuredClone(body)]);
       if (calls.length === 1 || method === 'POST') throw new Error('Blocked');
@@ -135,6 +174,33 @@ test('Start rechecks the saved instructions after quota refresh, including the o
   assert.deepEqual(starts, []);
   assert.equal(await start({ expected: { description: 'Modified' }, overrideHold: true }), 201);
   assert.deepEqual(starts, [['Modified', true]]);
+});
+
+test('Settings checks the original profile, including on removal, before applying any changes', async t => {
+  const { store, call } = await setup(t);
+  const patch = body => call('PATCH', '/settings', body);
+  const profile = { path: '/work/demo', gates: { fast: 'demo', full: 'all' } };
+  const repositories = { 'demo/app': profile };
+  assert.equal(await patch({ repositories, expected: { repositories: { 'demo/app': null } } }), 200);
+  const expected = { repositories: store.getSettings().repositories };
+  const change = gates => ({ 'demo/app': { ...profile, gates: { ...profile.gates, ...gates } } });
+  assert.equal(await patch({ repositories: change({ fast: 'quick' }), expected }), 200);
+  assert.equal(await patch({ repositories: change({ full: 'suite' }), queueLimit: 3, expected: { ...expected, queueLimit: null } }), 409);
+  assert.equal(await patch({ repositories: { 'demo/app': null }, expected }), 409);
+  assert.equal(store.getSettings().repositories['demo/app'].gates.fast, 'quick');
+  assert.equal(store.getSettings().queueLimit, null);
+  assert.equal(await patch({ queueLimit: 4, expected: { queueLimit: null } }), 200);
+  assert.equal(await patch({ queueLimit: 5, expected: { queueLimit: null } }), 409);
+});
+
+test('Settings checks only edited scheduler and claim fields', async t => {
+  const { call } = await setup(t);
+  const patch = body => call('PATCH', '/settings', body);
+  const expected = { scheduler: { drain: { enabled: false } }, claimConditions: { familyCaps: { claude: null } } };
+  const edit = { scheduler: { drain: { enabled: true } }, claimConditions: { familyCaps: { claude: 2 } }, expected };
+  assert.equal(await patch({ claimConditions: { claimBudget: 2 } }), 200);
+  assert.equal(await patch(edit), 200);
+  assert.equal(await patch(edit), 409);
 });
 
 test('Settings rolls back all groups and scheduler side effects when any group fails', async t => {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attentionTasks, controlModel, quotaId, quotaWarnings, graphModel, GRAPH_MAX_TASKS, topologyTasks } from '../public/control.js';
+import { attentionTasks, controlModel, quotaId, quotaWarnings, graphModel, GRAPH_MAX_TASKS, topologyTasks, workRows } from '../public/control.js';
 
 const MIN = 60_000;
 const t0 = Date.parse('2026-10-30T03:00:00Z');
@@ -93,7 +93,20 @@ test('totals count tasks by state and add up tokens and cost', () => {
     task('w', 'implement', [['implement', -1]], { metrics: { groups: [], tokens: { total: 1000 }, cost: 0.5 } }),
     task('d', 'done', [['implement', -9], ['done', -2]], { metrics: { groups: [], tokens: { total: 500 }, cost: null } }),
   ];
-  assert.deepEqual(controlModel(tasks, usage, t0).totals, { tasks: 3, queued: 1, running: 1, done: 1, tokens: 1500, cost: 0.5 });
+  assert.deepEqual(controlModel(tasks, usage, t0).totals, { tasks: 3, todo: 1, queued: 0, inProgress: 1, done: 1, tokens: 1500, cost: 0.5 });
+});
+
+test('work rows separate current stage time from slot waits and sort known costs first', () => {
+  const queued = task('waiting', 'pr', [['pr', -9]], { queuedAt: iso(-9) });
+  const active = task('busy', 'verify', [['verify', -45]]);
+  active.statusHistory[0].queuedUntil = iso(-3);
+  active.metrics.cost = 2;
+  const cards = [active, queued, task('finished', 'done', [['done', -1]])];
+  const runs = new Map([[active.id, { status: 'paused' }]]);
+  const rows = workRows(cards, runs, t0, 'time');
+  assert.deepEqual(rows.map(r => r.elapsed), [9 * MIN, 3 * MIN]);
+  assert.equal(rows[1].run.status, 'paused');
+  assert.equal(workRows(cards, runs, t0, 'cost')[0].task.id, active.id);
 });
 
 test('a queued card holds no slot, so its role model is not a worker', () => {
@@ -102,6 +115,10 @@ test('a queued card holds no slot, so its role model is not a worker', () => {
   });
   const active = task('active', 'verify', [['verify', -5]], { verificationModel: 'claude-opus-5-5', verificationEffort: 'high' });
   assert.deepEqual(controlModel([queued, active], usage, t0).workers.map((w) => w.nodeIds), [[active.id]]);
+  const { totals } = controlModel([queued, active], usage, t0);
+  assert.deepEqual([totals.queued, totals.inProgress], [1, 1]);
+  const { hub } = graphModel([queued, active], [{ taskId: active.id, status: 'paused' }]);
+  assert.deepEqual([hub.running, hub.agents - hub.running], [0, 1]);
 });
 
 test('graphModel: the cards around the centre, the ones with agents first, each with its active agents only', () => {

@@ -5,6 +5,8 @@ import { readFile, stat, open } from 'node:fs/promises';
 import { join, normalize, extname } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { settingsBaseline } from './public/edits.js';
 import { openStore, ValidationError, LimitError, STATUSES, PRIORITIES, EFFORTS, COUNT_FIELDS, FLAG_FIELDS } from './src/store.js';
 import { summarize, performance, PERFORMANCE_RANGES, SUGGESTED_MODELS, STEP_NAMES } from './src/metrics.js';
 import { createNormalizer } from './src/agentlog.js';
@@ -275,9 +277,16 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
       if (resource === 'settings') {
         if (req.method === 'GET') return send(res, 200, store.getSettings());
         if (req.method === 'PATCH') {
-          const { scheduler: jobs, claimConditions, ...changes } = await readJson(req);
+          const { expected, ...patch } = await readJson(req);
+          const { scheduler: jobs, claimConditions, ...changes } = patch;
           if (jobs !== undefined && !scheduler) throw new HttpError(501, 'scheduler is not enabled');
           const applySchedule = store.transaction(() => {
+            if (expected !== undefined) {
+              const current = { ...store.getSettings(), scheduler: scheduler?.status().jobs, claimConditions: readConditions(store) };
+              if (!isDeepStrictEqual(expected, settingsBaseline(current, patch))) {
+                throw new HttpError(409, 'Settings changed elsewhere. Copy your edits, then choose Undo changes to load the latest settings.');
+              }
+            }
             if (Object.keys(changes).length || (jobs === undefined && claimConditions === undefined)) store.updateSettings(changes);
             const apply = jobs === undefined ? null : scheduler.persist(jobs);
             if (claimConditions !== undefined) updateConditions(store, claimConditions);
