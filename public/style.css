@@ -20,8 +20,8 @@
   --teal: oklch(77.7% 0.152 181.912);
   --text-primary: oklch(98.5% 0 0);
   --text-body: oklch(87.1% 0.006 286.286);
-  --text-sub: oklch(77% 0.015 286.067);
-  --text-hint: oklch(69% 0.016 285.938);
+  --text-sub: oklch(70.5% 0.015 286.067);
+  --text-hint: oklch(55.2% 0.016 285.938);
   --success: var(--green);
   --danger: var(--red);
   /* No web font is loaded, so without a local Inter it renders in the system UI font. */
@@ -143,7 +143,7 @@ body:has(#view-kanban:not([hidden])) { height: 100vh; display: flex; flex-direct
 .column-head { display: flex; align-items: baseline; gap: 8px; padding: 2px 4px 6px; }
 .column-step { flex: none; white-space: nowrap; font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--lime); }
 .column-name { font: 600 15px var(--font-display); color: var(--text-primary); }
-.column-count { margin-left: auto; font-size: 12px; color: var(--text-sub); font-variant-numeric: tabular-nums; }
+.column-count { margin-left: auto; font-size: 12px; color: var(--text-hint); font-variant-numeric: tabular-nums; }
 .column-count.full { color: var(--amber); font-weight: 650; }
 .toolbar-actions { display: flex; gap: 8px; }
 #settings-form { display: flex; flex-direction: column; }
@@ -195,7 +195,7 @@ body:has(#view-kanban:not([hidden])) { height: 100vh; display: flex; flex-direct
 .card .pill.pr-badge { background: rgba(255, 255, 255, 0.06); color: var(--text-body); }
 .pill.card-id { background: rgba(255, 255, 255, 0.06); color: var(--text-body); font-family: var(--font-mono); font-weight: 500; letter-spacing: 0; margin-right: 2px; vertical-align: 1px; }
 .card-title { color: var(--text-primary); font: 650 14px/1.4 var(--font-display); margin: 8px 0 3px; overflow-wrap: anywhere; }
-.card-repo .pill.card-id { background: none; color: var(--text-hint); font-size: 10.5px; padding: 0; }
+.card-repo .pill.card-id { font-size: 10.5px; }
 .card-repo { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex-wrap: wrap; color: var(--text-sub); font-size: 12px; overflow-wrap: anywhere; }
 .journey-bar { display: flex; gap: 2px; height: 4px; margin-top: 9px; }
 .journey-bar .seg { min-width: 4px; border-radius: 2px; background: var(--c); }
@@ -240,7 +240,7 @@ body:has(#view-kanban:not([hidden])) { height: 100vh; display: flex; flex-direct
 .pill.queue { background: rgba(245, 166, 35, 0.14); color: var(--amber); }
 .pill.verifying, .pill.reviewing { background: color-mix(in oklch, var(--green) 14%, transparent); color: var(--green); }
 .pill.late { background: color-mix(in oklch, var(--red) 14%, transparent); color: var(--red); }
-.pill.since { color: var(--text-hint); font-weight: 500; padding: 0; }
+.pill.since { background: rgba(255, 255, 255, 0.06); color: var(--text-sub); font-weight: 500; }
 .pill.api-key { background: color-mix(in oklch, var(--cyan) 14%, transparent); color: var(--cyan); }
 
 /* Dialog */
@@ -270,7 +270,6 @@ label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-w
 .row label { flex: 1; }
 .pane-input > * { flex-shrink: 0; }
 .pane-input textarea { min-height: 100px; }
-.pane-input ::placeholder { color: var(--text-hint); }
 input, select, textarea {
   background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 10px; padding: 8px 11px; color: var(--text-primary);
@@ -509,7 +508,7 @@ label.inline input { width: 84px; }
 .setting-api { display: flex; flex-direction: column; gap: 20px; }
 /* Performance cards take the Kanban columns' surface. */
 #view-performance .panel { background: rgba(255, 255, 255, 0.02); border-color: rgba(255, 255, 255, 0.06); }
-.pill.agent-hint { color: var(--text-sub); white-space: normal; font-weight: 400; padding: 0; }
+.pill.agent-hint { color: var(--text-hint); white-space: normal; font-weight: 400; padding: 0; }
 
 /* ---------- Control Room graph: the web in the centre, cards around it, agents around each card ---------- */
 /* The card shares the Control Room glass panel surface (--cr-surface / --cr-line, matching .cr-panel / CHECK-UP).
