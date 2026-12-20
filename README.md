@@ -142,15 +142,26 @@ the average cost of the Implement step, and charts the merged PRs per day of eve
 
 Open **Control Room → Server health & change history** on the local machine. Refresh on demand to see uptime, memory, completed requests, server errors and the delay of the most recent one-minute timer. Hourly SQLite samples retain request and error totals and the peak memory and timer delay for up to 30 days. Sleep or a busy event loop can delay sampling. Gaps can indicate downtime. Process counters reset on restart.
 
-History records task edits, state transitions, deletes, restores, run transitions and settings sections. The most recent 5,000 events are retained with pruning every 100 events. Sources distinguish the local interface, the board CLI, scheduled work and phone requests. They describe the request channel, not an authenticated human identity. This local history can be changed by someone with database access. No previous history is reconstructed.
+Control Room shows running, paused, queued and waiting counts above the topology. It warns about errors in the last minute, failed or overdue samples, scheduler failures or delays over a minute, and three consecutive hourly memory peaks that rise by at least 25% overall. Expand history for a labeled memory trend and hourly values. Run `node scripts/check-health.mjs` independently on the server machine for a one-shot check (exit 1 on warnings or downtime). Use the same `PORT` as the board. Add `--watch` to check every 30 seconds and print changes. Use an external supervisor to keep this check running across restarts.
 
-The board requests fresh data when the tab returns to the foreground. Hidden tabs pause dashboard polling. Idle task lists, runs and settings support conditional reads. Each column renders 40 cards at a time. Search and counts cover the entire board.
+Filter by event and task ID prefix before paging. Selected numeric and boolean settings include before and after values. History records task edits, state transitions, deletes, restores, run transitions and settings sections. The most recent 5,000 events are retained with pruning every 100 events. Sources distinguish the local interface, the board CLI, scheduled work and phone requests. They describe the request channel, not an authenticated human identity. This local history can be changed by someone with database access. No previous history is reconstructed.
+
+The board requests fresh data when the tab returns to the foreground. Hidden tabs pause dashboard polling. Idle task lists, runs and settings support conditional reads. For incremental task updates, send `X-Board-Delta: 1` and the previous response's ETag as `If-None-Match`. Merge `changed` by ID and delete IDs in `removed`. Retain the snapshot on 304 and replace it on a full array. Active cards refresh their timers even without edits. Monitoring samples do not invalidate the task list. Each column renders 40 cards at a time. Search and counts cover the entire board.
 
 Run repeatable checks against an isolated in-memory board with synthetic data. The load check accepts a card count, client count and rounds per client. It measures the initial snapshot and conditional reads, then races edits against one version. The soak check accepts a duration in seconds and reports memory and errors. Neither starts an agent.
 
 ```sh
 node scripts/load.mjs 10000 32 20
 node scripts/soak.mjs 125
+```
+
+See [acceptance criteria](docs/QUALITY.md) for the scoring rules. The optional browser suite uses installed Chrome, OpenSSL with `-addext`, and isolated test packages. It creates an in-memory board, issues temporary grants and pins a temporary certificate in the test browser. Both test listeners bind to loopback.
+
+```sh
+checks=$(mktemp -d)
+echo '{"dependencies":{"playwright-core":"1.56.1","axe-core":"4.14.1"}}' > "$checks/package.json"
+npm install --prefix "$checks" --ignore-scripts
+NODE_PATH="$checks/node_modules" node scripts/check-ui.mjs
 ```
 
 ## API
@@ -164,7 +175,7 @@ derived `metrics` object (see below).
 | Method | Path | Body |
 |---|---|---|
 | `GET` | `/api/health` | Local process counters and hourly samples |
-| `GET` | `/api/audit?before=…` | Local history in pages of 50. Omit the cursor for the newest events. |
+| `GET` | `/api/audit?before=…&task=…&action=…` | Local history in pages of 50. Omit the cursor for the newest events. |
 | `GET` | `/api/tasks` | |
 | `POST` | `/api/tasks` | task fields, `title` required |
 | `GET` | `/api/tasks/:id` | |
@@ -445,7 +456,11 @@ In Settings → Models (or `PATCH /api/settings`), each family (`codex`, `claude
 
 The board's Runner starts each card's agent with its model's own CLI, unattended in the card's worktree: Claude models with `claude -p --output-format stream-json` (`CLAUDE_BIN`), Codex models with `codex exec --json` (`CODEX_BIN`; `codex-sol` → `-m gpt-6.1-sol`, effort as `-c model_reasoning_effort=…`) and Gemini models with `agy -p --output-format stream-json` (`AGY_BIN`; `--model`, `--effort`). Permissions and the sandbox are bypassed for all three, as the agent runs the gates and pushes. Their logs are read through `src/agentlog.js`, so the Log tab, the token counts and the Control Room show Codex and agy runs like Claude's (Codex reports its tokens at the end of a turn). A family's provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`) is passed to its agent only when that family is set to `api-key`; a family set to `api-key` whose variable is not set where the board runs never starts (`AUTHMODE-NOENV`, naming the variable; a manual Run answers `400`).
 
-**What Drain claims (claim conditions).** `GET /api/claim-conditions` and `PATCH /api/claim-conditions` (Settings → Claim conditions) hold the conditions; `POST /api/claim/dry-run` answers `{ candidate, blockers, skipped, todo }` without starting anything. A **blocker** stops every claim, a **skipped** reason passes over one card; each carries a `reason` (and `family`, `value`/`limit`, `state` or `message` where they help), the Check-up card shows the same reasons, and a Start from the card dialog is judged by the same list. Drain first starts what cards in flight need (a review for each PR, a Verifier for each verify card, rework), Critical cards first, then claims.
+**Manual Drain.** Open Setting → Scheduler to preview the saved configuration. Run Drain once shows a fresh plan and requires confirmation even when the timer is off. It can stop agents at quota, review and merge PRs, verify, rework and claim tasks. Unavailable PRs are skipped. Manual runs leave the timer switch unchanged and skip automatic disk cleanup. For scripts, inspect `plan` from `POST /api/claim/dry-run` before submitting its single-use `token` in the JSON body of `POST /api/scheduler/drain/run`. An empty, missing, changed or expired plan returns 409. Preview again after 60 seconds or a board change. Scheduled Drain remains automatic.
+
+**Merge recovery.** A reviewer records the intended target just before requesting a merge. After a lost response, Check-up or the local Reconcile merge button can confirm the same repository, PR and commit using a read-only GitHub query. The card stays in PR / Merge on any mismatch. If the PR is still open, confirm a fresh review after the old agent exits. The manual recovery endpoint is `POST /api/tasks/{id}/reconcile`.
+
+**What Drain claims (claim conditions).** `GET /api/claim-conditions` and `PATCH /api/claim-conditions` (Settings → Claim conditions) hold the conditions; `POST /api/claim/dry-run` answers `{ candidate, blockers, skipped, todo, plan, token }` without starting anything. A **blocker** stops every claim, a **skipped** reason passes over one card; each carries a `reason` (and `family`, `value`/`limit`, `state` or `message` where they help), the Check-up card shows the same reasons, and a Start from the card dialog is judged by the same list. Drain first starts what cards in flight need (a review for each PR, a Verifier for each verify card, rework), Critical cards first, then claims.
 - Blockers: `MAX-PARALLEL` (coding agents, i.e. Coders, at `maxParallel`; reviewers and Verifiers do not count, so they never keep a claim waiting, and Drain's own Verifier and review starts are held to `maxParallel` apart from the Coders, so Coders at the limit never starve the cards in flight), `CODING-FULL` (cards in `explore`/`plan`/`implement`, not queued, at the board's `limits.coding`), `QUEUE-HOLD` (a state, `explore` to `pr`, with more than `queueHold` (default 3) queued cards; Critical too), `LOAD-HIGH`, `DISK-LOW` (triggers auto disk cleanup with a 15-minute cooldown; see **Recovery**), and for Drain only `NO-NEW-CLAIMS` and `CLAIM-BUDGET`.
 - **Save & Start.** The dialog saves edits before starting. If a claim condition blocks the start, the edits stay saved. Both Start buttons send the displayed task fields in `expected` to `POST /api/tasks/:id/start`. If those values changed, the server returns `409` without starting.
 - **Override QUEUE-HOLD (one card, owner only).** A manual `POST /api/tasks/:id/start` with `{ "overrideHold": true }` lets the owner start that one approved card past `QUEUE-HOLD` only. Every other blocker (`MAX-PARALLEL`, `CODING-FULL`, `LOAD-HIGH`, `DISK-LOW`) and per-card check (`QUOTA`, `QUOTA-DRAIN`, `HOLD`, `FAMILY-CAP`, etc.) still applies, and Drain never uses the override. When a Start in the card dialog is rejected solely for `QUEUE-HOLD`, the dialog offers a **Start anyway (QUEUE-HOLD only)** button.

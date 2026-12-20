@@ -75,19 +75,18 @@ test('a column lists its active cards first, then the queued ones by state and q
   assert.deepEqual(cardsOfColumn(tasks, column('coding')).map((t) => t.id), ['impl-active', 'plan-q1', 'impl-q1']);
 });
 
-test('queue badge: position and wait on a queued card, Reviewing on the active pr card of a queue', () => {
+test('queue badge: position and wait on a queued card, actual activity on cards holding slots', () => {
   const now = Date.parse('2026-11-04T02:00:00Z');
   const queued = { status: 'pr', queuedAt: '2026-11-04T01:48:00Z', queuePosition: 1 };
   const second = { status: 'pr', queuedAt: '2026-11-04T00:00:30Z', queuePosition: 2 };
   const active = { status: 'pr', queuedAt: null };
   assert.equal(queueBadge(queued, [active, queued], now), 'Queue #1 · 12m');
   assert.equal(queueBadge(second, [active, second], now), 'Queue #2 · 1h 59m');
-  assert.equal(queueBadge(active, [active, queued], now), 'Reviewing');
-  assert.equal(queueBadge(active, [active], now), null);
-  // An active verify card always says Verifying; a queued one keeps its Queue badge.
+  assert.equal(queueBadge(active, [active, queued], now), 'Waiting for review');
+  assert.equal(queueBadge(active, [active], now, { kind: 'reviewer', status: 'running' }), 'Reviewer running');
   const verifying = { status: 'verify', queuedAt: null };
-  assert.equal(queueBadge(verifying, [verifying], now), 'Verifying');
-  assert.equal(queueBadge(verifying, [verifying, { status: 'verify', queuedAt: '2026-11-04T01:00:00Z' }], now), 'Verifying');
+  assert.equal(queueBadge(verifying, [verifying], now), 'Waiting for verification');
+  assert.equal(queueBadge(verifying, [verifying, { status: 'verify', queuedAt: '2026-11-04T01:00:00Z' }], now, { kind: 'verifier', status: 'paused' }), 'Verifier paused');
   assert.equal(queueBadge({ status: 'verify', queuedAt: '2026-11-04T01:48:00Z', queuePosition: 1 }, [], now), 'Queue #1 · 12m');
   assert.equal(waitText(42_000), '42s');
   assert.equal(waitText(-5), '0s');

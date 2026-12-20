@@ -40,7 +40,19 @@ try {
   const latest = await fetch(url + '/tasks', { headers: { 'if-none-match': tag } });
   assert.equal(latest.status, 200);
   assert.equal((await latest.json()).length, cards);
+  store.update(first.id, { status: 'implement' });
+  let cursor = latest.headers.get('etag');
+  const deltaBytes = [];
+  for (let i = 0; i < 2; i++) {
+    if (i) store.saveHealth(1, 1, 0, 50, 0);
+    const r = await fetch(url + '/tasks', { headers: { 'if-none-match': cursor, 'x-board-delta': '1' } });
+    cursor = r.headers.get('etag');
+    const data = await r.arrayBuffer();
+    assert.deepEqual(JSON.parse(Buffer.from(data)).changed.map(t => t.id), [first.id]);
+    if (cards >= 10000) assert.ok(data.byteLength < bytes.byteLength * 0.02);
+    deltaBytes.push(data.byteLength);
+  }
   latencies.sort((a, b) => a - b);
-  console.log({ cards, clients, initialMs, bytes: bytes.byteLength, conditionalReads: latencies.length,
+  console.log({ cards, clients, initialMs, deltaBytes, bytes: bytes.byteLength, conditionalReads: latencies.length,
     p95Ms: Math.ceil(latencies[Math.ceil(latencies.length * 0.95) - 1]), conflicts: clients - 1 });
 } finally { close(); }

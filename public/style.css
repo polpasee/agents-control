@@ -983,3 +983,33 @@ button.cr-timer { padding: 0; border: 0; background: none; font: inherit; text-a
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .read-only :is([data-new-task], #example-task, #delete-task, #start-task, #start-override, #log-pause, #log-stop, #task-form [type=submit], #settings-form .dialog-foot, #add-repo) { display: none; }
+
+/* Summary, diagnostics and task activity */
+#control-summary, .activity-tabs, .trend-bars, .trend-ends, #audit-filters { display: flex; gap: 8px; }
+#control-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 14px; }
+#control-summary span { padding: 10px 14px; border-radius: 12px; border: 1px solid var(--border); color: var(--text-sub); font-size: 13px; }
+#control-summary b { color: var(--text-primary); margin-right: 8px; font-size: 17px; }
+#health-warning { color: var(--amber); border-left: 3px solid; padding: 8px 12px; background: var(--bg-surface); }
+#health-chart { font-variant-numeric: tabular-nums; color: var(--text-sub); font-size: 13px; }
+.trend-bars { height: 74px; gap: 3px; align-items: end; border-bottom: 1px solid var(--border); }
+.trend-bars i { flex: 1; background: var(--lime); border-radius: 4px 4px 0 0; }
+.trend-ends { justify-content: space-between; padding-top: 4px; }
+#audit-filters { align-items: end; flex-wrap: wrap; }
+#audit-filters label { flex: 1; min-width: 128px; }
+#audit-filters :is(input,select,button) { min-height: 40px; width: auto; }
+.activity-tabs { flex-wrap: wrap; }
+.card .pill.activity { background: var(--bg-surface); color: var(--text-body); white-space: normal; }
+.glossary dt { color: var(--text-primary); font-weight: 600; }
+.glossary dd { margin: 0 0 10px; color: var(--text-sub); }
+#run-once { width: min(540px, calc(100vw - 24px)); max-height: 92dvh; overflow: auto; }
+#run-plan { max-height: 40vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+#run-once-note { margin: 0; }
+@media (max-width: 640px) {
+  #control-summary span { font-size: 12px; padding: 6px 2px; text-align: center; }
+  #control-summary b { display: block; margin: 0; }
+  .activity-tabs { grid-column: 1 / -1; }
+  #scheduler-grid .model-row { grid-template-columns: minmax(0, 1fr); }
+  #scheduler-grid .btn { width: 100%; }
+  #audit-filters label { flex-basis: 100%; }
+  #audit-filters :is(input,select) { font-size: 16px; }
+}

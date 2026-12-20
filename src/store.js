@@ -316,7 +316,7 @@ export function openStore(path) {
   };
 
   const instance = randomUUID();
-  const version = db.prepare('SELECT total_changes() AS writes, data_version AS version FROM pragma_data_version');
+
   db.exec("CREATE INDEX IF NOT EXISTS runs_task ON runs(json_extract(data, '$.taskId'))");
   const taskRuns = db.prepare("SELECT data FROM runs WHERE json_extract(data, '$.taskId') = ?");
   const selectRuns = db.prepare('SELECT data FROM runs');
@@ -344,11 +344,13 @@ export function openStore(path) {
     return save(task);
   };
 
+  const ops = operations(db);
+  const version = db.prepare('SELECT n AS writes, data_version AS version FROM board_version, pragma_data_version');
   return {
-    ...operations(db),
+    ...ops,
     revision() {
       const { writes, version: other } = version.get();
-      return `${instance}-${writes}-${other}`;
+      return `${instance}-${other}-${writes}`;
     },
     // Synchronous only. Reserve the writer before reading values used for a conditional edit.
     transaction(write) {

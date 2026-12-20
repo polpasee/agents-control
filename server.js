@@ -1,4 +1,5 @@
 import { fromSource, monitor } from './src/operations.js';
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { execFileSync } from 'node:child_process';
@@ -223,6 +224,7 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
   const auth = createAuth(store);
   const tools = createToolTracker();
   const health = monitor(store);
+  const previews = new Map();
   let idleVersion;
   const handle = (req, res) => {
     health.track(res);
@@ -256,6 +258,10 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         return send(res, 204);
       }
       const access = auth.check(req);
+      if (!access.level && req.socket.encrypted && pathname === '/' && req.method === 'GET') {
+        res.writeHead(302, { location: '/pair?expired' });
+        return res.end();
+      }
       if (!access.level) return send(res, 401, { error: 'token required: open a link from Settings → Phone access on the server machine' });
       if (access.level === 'read' && req.method !== 'GET') return send(res, 403, { error: 'read-only token' });
       if (access.until) {
@@ -265,10 +271,10 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
       if (api !== 'api') return serveStatic(res, pathname);
       if ((resource === 'audit' || resource === 'health') && req.method === 'GET') {
         if (!auth.isLoopback(req)) return send(res, 403, { error: 'Local diagnostics only' });
-        if (resource === 'health') return send(res, 200, health.read());
+        if (resource === 'health') return send(res, 200, health.read(scheduler?.status().jobs, searchParams.has('summary')));
         const before = Number(searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
         if (!Number.isSafeInteger(before) || before <= 0) throw new ValidationError('Invalid history cursor');
-        return send(res, 200, store.history(before));
+        return send(res, 200, store.history(before, searchParams.get('task')?.trim(), searchParams.get('action') ?? ''));
       }
       if (resource === 'auth') {
         if (!auth.isLoopback(req)) return send(res, 403, { error: 'only from the server machine' });
@@ -290,6 +296,19 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         }
         if (resource === 'tasks') {
           const tasks = store.list();
+          if (req.headers['x-board-delta'] === '1') {
+            const current = `"tasks-${store.revision()}"`;
+            res.setHeader('etag', current);
+            const prefix = current.slice(0, current.lastIndexOf('-') + 1);
+            const prev = req.headers['if-none-match'];
+            const cursor = prev?.startsWith(prefix) ? Number(prev.slice(prefix.length, -1)) : NaN;
+            if (Number.isSafeInteger(cursor) && cursor >= 0 && cursor <= Number(current.slice(prefix.length, -1))) {
+              const ids = store.changedSince(cursor);
+              const changed = tasks.filter(t => ids.delete(t.id) || (t.status !== 'todo' && t.status !== 'done'));
+              if (!changed.length && !ids.size) return send(res, 304);
+              return send(res, 200, { changed: changed.map(withMetrics), removed: [...ids] });
+            }
+          }
           if (tasks.every(t => t.status === 'todo' || t.status === 'done')) {
             idleVersion = tag;
             res.setHeader('etag', tag);
@@ -366,7 +385,12 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         if (!runner) return send(res, 501, { error: 'runner is not enabled' });
         await readJson(req);
         await runner.refreshIfStale(); // an unread or stale quota blocks a claim: read it first
-        return send(res, 200, runner.evaluate());
+        const preview = runner.previewDrain();
+        const token = randomUUID();
+        for (const [id, value] of previews) if (value.expires <= Date.now()) previews.delete(id);
+        if (previews.size >= 64) previews.delete(previews.keys().next().value);
+        previews.set(token, { expires: Date.now() + 60000, revision: store.revision(), plan: preview.plan });
+        return send(res, 200, { ...preview, token });
       }
       if (resource === 'scheduler') {
         if (!scheduler) return send(res, 501, { error: 'scheduler is not enabled' });
@@ -374,10 +398,27 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         if (!id && req.method === 'PATCH') return send(res, 200, scheduler.update(await readJson(req)));
         if (id && ['start', 'stop', 'run'].includes(sub) && req.method === 'POST') {
           if (!scheduler.known(id)) return send(res, 404, { error: `unknown job: ${id}` });
-          await readJson(req);
+          const request = await readJson(req);
+          if (id === 'drain' && sub === 'run') {
+            const preview = previews.get(request?.token);
+            previews.delete(request?.token);
+            if (!preview || !preview.plan.length || preview.expires <= Date.now() ||
+                preview.revision !== store.revision() || !isDeepStrictEqual(preview.plan, runner.previewDrain().plan)) {
+              throw new HttpError(409, 'Drain preview expired or changed. Preview again before running.');
+            }
+            return send(res, 200, scheduler.runNow(id, () => runner.drain(Date.now(), preview.plan)));
+          }
           return send(res, 200, sub === 'start' ? scheduler.start(id) : sub === 'stop' ? scheduler.stop(id) : scheduler.runNow(id));
         }
         return send(res, 405, { error: 'method not allowed' });
+      }
+      if (resource === 'tasks' && sub === 'reconcile' && req.method === 'POST') {
+        if (!runner) return send(res, 501, { error: 'runner is not enabled' });
+        if (!auth.isLoopback(req)) return send(res, 403, { error: 'Local confirmation only.' });
+        await readJson(req);
+        const task = await runner.reconcile(id).catch(() => null);
+        if (!task) return send(res, 409, { error: 'No matching merged commit confirmed. Check the PR and try again.' });
+        return send(res, 200, withMetrics(task));
       }
       if (resource === 'tasks' && sub === 'merge' && req.method === 'POST') {
         if (!runner) return send(res, 501, { error: 'runner is not enabled' });

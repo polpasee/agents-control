@@ -46,7 +46,12 @@ test('merge pins the exact SHA and repository and checks the result', async () =
   const { input, run, merges, info } = fixture();
   await assert.rejects(mergeReviewed({ ...input, stillCurrent: () => false }, run));
   assert.deepEqual(merges, []);
-  await mergeReviewed(input, run);
+  let recorded = false;
+  input.beforeMerge = () => { recorded = true; };
+  await mergeReviewed(input, (bin, args) => {
+    if (args[1] === 'merge') assert.equal(recorded, true);
+    return run(bin, args);
+  });
   assert.deepEqual(merges, [['pr', 'merge', '7', '--repo', 'org/app', '--squash', '--match-head-commit', head]]);
   info.state = 'OPEN';
   await assert.rejects(mergeReviewed(input, (bin, args) => args[1] === 'merge' ? '' : run(bin, args)), /confirm/);

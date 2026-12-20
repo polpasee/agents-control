@@ -83,3 +83,60 @@ test('hourly monitoring rolls up peaks and drops samples older than 30 days', as
   assert.equal(hours.at(-1).hour, 25);
   assert.deepEqual({ ...hours[0] }, { hour: 744, requests: 12, errors: 1, peakMb: 65, lagMs: 120 });
 });
+
+test('active refreshes transfer only live or changed cards, including deletion, across monitoring samples', async t => {
+  const { store, url, close } = await freshBoard();
+  t.after(close);
+  const active = store.create({ title: 'Working', status: 'implement' });
+  const other = store.create({ title: 'Idle' });
+  store.create({ title: 'Unchanged' });
+  let tag = '';
+  const read = async () => {
+    const r = await fetch(url + '/tasks', { headers: { 'x-board-delta': '1', 'if-none-match': tag } });
+    tag = r.headers.get('etag');
+    assert.ok(tag);
+    return r.json();
+  };
+  assert.equal((await read()).length, 3);
+  store.saveHealth(1, 10, 0, 50, 0);
+  assert.deepEqual((await read()).changed.map(t => t.id), [active.id]);
+  store.update(other.id, { title: 'Edited' });
+  assert.equal((await read()).changed.length, 2);
+  store.delete(other.id);
+  assert.deepEqual((await read()).removed, [other.id]);
+});
+
+test('audit filters apply before pagination and expose only allowed numeric settings', async t => {
+  const { store, call, close } = await freshBoard();
+  t.after(close);
+  const task = store.create({ title: 'Demo' });
+  store.update(task.id, { priority: 'critical' });
+  for (let i = 0; i < 55; i++) store.create({ title: 'Other' });
+  const page = (await call('GET', '/audit?task=' + task.id.slice(0, 8) + '&action=edited')).body;
+  assert.deepEqual(page.map(e => e.taskId), [task.id]);
+  store.setConfig('claim', { maxParallel: 2, repositories: ['sensitive'] });
+  store.setConfig('claim', { maxParallel: 3, repositories: ['private'] });
+  const recent = (await call('GET', '/audit?action=settings')).body;
+  assert.deepEqual(recent[0].changes.maxParallel, [2, 3]);
+  assert.doesNotMatch(JSON.stringify(recent), /sensitive|private/);
+});
+
+test('health distinguishes rising peaks, missing samples, errors and overdue scheduler work', async () => {
+  const { healthAlerts } = await import('../src/operations.js');
+  const input = { hours: [150, 120, 100].map((peakMb, i) => ({ hour: 3 - i, peakMb })), errors: 1, elapsed: 130000 };
+  const jobs = { drain: { lastError: 'private' }, checkup: { enabled: true, nextRunAt: new Date(0).toISOString() } };
+  const alerts = healthAlerts(input, jobs);
+  assert.equal(alerts.length, 5);
+  assert.doesNotMatch(alerts.join(' '), /private/);
+  assert.deepEqual(healthAlerts({ hours: [], elapsed: 1000, errors: 0 }), []);
+});
+
+test('the independent health command reports an unreachable service', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const b = await freshBoard();
+  const exec = () => promisify(execFile)(process.execPath, ['scripts/check-health.mjs'],
+    { env: { ...process.env, PORT: new URL(b.url).port } });
+  try { assert.match((await exec()).stdout, /Healthy/); } finally { b.close(); }
+  await assert.rejects(exec(), e => e.code === 1 && /unavailable/.test(e.stdout));
+});

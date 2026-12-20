@@ -36,10 +36,10 @@ export function createScheduler(store, handlers, { autoStart = true, onDrain } =
   };
 
   // Runs the job now (a timer, or "Run now") and re-arms it, so the next run is a full interval later.
-  const fire = (job) => {
+  const fire = (job, handler = handlers[job]) => {
     const s = state[job];
     try {
-      s.lastResult = handlers[job]() ?? null;
+      s.lastResult = handler() ?? null;
       s.lastError = null;
     } catch (err) {
       s.lastError = err.message;
@@ -100,7 +100,7 @@ export function createScheduler(store, handlers, { autoStart = true, onDrain } =
     known,
     start: (job) => update({ [job]: { enabled: true } }),
     stop: (job) => update({ [job]: { enabled: false } }),
-    runNow: (job) => (fire(job), status()),
+    runNow: (job, handler) => (fire(job, handler), status()),
     close: () => Object.values(state).forEach((s) => clearTimeout(s.timer)),
   };
 }
