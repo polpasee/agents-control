@@ -48,8 +48,9 @@ class HttpError extends Error {
   }
 }
 
-function deleteTask(store, id, stoppedRunId) {
+function deleteTask(store, id, expected, stoppedRunId) {
   return store.transaction(() => {
+    checkExpected(store.get(id), expected);
     if (store.listActiveRuns().some(r => r.taskId === id)) throw new HttpError(409, 'Stop the active agent before deleting this task.');
     if (stoppedRunId) {
       const latest = store.listRuns(id)[0];
@@ -347,17 +348,31 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         }
         return send(res, 405, { error: 'method not allowed' });
       }
+      if (resource === 'tasks' && sub === 'review-target' && req.method === 'GET') {
+        if (!runner) return send(res, 501, { error: 'runner is not enabled' });
+        const target = runner.reviewTarget(id);
+        if (target === null) return send(res, 404, { error: 'not found' });
+        res.setHeader('Cache-Control', 'no-store');
+        return target ? send(res, 200, target) : send(res, 409, { error: 'Cannot verify an open, ready PR. Refresh the card and check GitHub access.' });
+      }
       if (resource === 'tasks' && ['run', 'start', 'verify', 'verdict', 'findings', 'rework', 'stop', 'pause', 'resume', 'review', 'cleanup'].includes(sub) && req.method === 'POST') {
         if (!runner) return send(res, 501, { error: 'runner is not enabled' });
         // The JSON content-type gate: a cross-origin page cannot send it without a preflight.
         const body = await readJson(req);
-        if (sub === 'start') {
+        const requested = sub === 'run' && store.get(id);
+        if (requested) checkExpected(requested, body?.expected);
+        const retry = !!requested && requested.status === 'todo';
+        if (requested && !retry) {
+          const blockers = runner.evaluate([], { drain: false }).blockers;
+          if (blockers.length) return send(res, 409, { error: blockers.map(b => b.reason).join(', '), blockers });
+        }
+        if (sub === 'start' || retry) {
           if (body?.overrideHold !== undefined && typeof body.overrideHold !== 'boolean') {
             throw new ValidationError('overrideHold must be true or false');
           }
-          await runner.refreshIfStale(store.list().filter((t) => t.id === id));
+          await runner.refreshIfStale(store.list().filter((t) => t.id === id), retry);
           checkExpected(store.get(id), body?.expected);
-          const out = runner.start(id, { overrideHold: body?.overrideHold === true });
+          const out = runner.start(id, { overrideHold: !retry && body?.overrideHold === true, retry });
           if (out === null) return send(res, 404, { error: 'not found' });
           if (out.run) return send(res, 201, out.run);
           const why = [...out.blockers, ...out.skipped.filter((s) => s.id === id)]
@@ -387,20 +402,21 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
           return send(res, out.duplicate || out.held ? 200 : 201, out);
         }
         if (sub === 'run' || sub === 'verify' || sub === 'review') {
-          const run = runner[sub](id);
+          const run = sub === 'review' ? runner.review(id, body) : runner[sub](id);
           if (run === null) return send(res, 404, { error: 'not found' });
           if (run === false) {
             return send(res, 409, { error: {
               run: 'Task is not todo (or due for rework or a respawn), needs input, or an agent is already on it',
               verify: 'Task is not a verify card of this board with no agent on it',
-              review: 'Task is not an active pr card with a PR number, or an agent is already on it',
+              review: 'Review target changed or unavailable. Refresh the card and confirm the current PR and commit.',
             }[sub] });
           }
           return send(res, 201, run);
         }
         const deleting = sub === 'stop' && body.deleteAfterStop === true;
         if (deleting && !body.runId) throw new ValidationError('runId is required to stop and delete');
-        const run = sub === 'stop' ? runner.stop(id, { force: body.force === true, runId: body.runId }) : runner[sub](id);
+        if (deleting) checkExpected(store.get(id), body.expected);
+        const run = sub === 'stop' ? runner.stop(id, { force: body.force === true, runId: body.runId }) : runner[sub](id, body.runId);
         if (run === null) return send(res, 409, { error: 'Task has no running agent' });
         if (sub === 'stop' && run === false) return send(res, 409, { error: 'The active run changed. Review the new run before stopping it.' });
         if (deleting) {
@@ -410,11 +426,15 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
             if (Date.now() >= until) throw new HttpError(409, 'Stop not confirmed. Task kept.');
             await delay(100);
           }
-          if (!deleteTask(store, id, run.id)) return send(res, 404, { error: 'not found' });
+          // The stop itself can change status, tokens, timestamps and the lease.
+          const { status, updatedAt, ...fields } = body.expected ?? {};
+          const deletedAt = deleteTask(store, id, fields, run.id);
+          if (!deletedAt) return send(res, 404, { error: 'not found' });
+          res.setHeader('X-Deleted-At', deletedAt);
           usage.refresh();
           return send(res, 204);
         }
-        if (run === false) return send(res, 409, { error: `Task's agent is already ${sub === 'pause' ? 'paused' : 'running'}` });
+        if (run === false) return send(res, 409, { error: 'The run or its state changed. Refresh before trying again.' });
         return send(res, 200, run);
       }
       if (resource !== 'tasks') return send(res, 404, { error: 'not found' });
@@ -437,6 +457,10 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
           task = store.claim(await readJson(req));
           return task ? send(res, 200, withMetrics(task)) : send(res, 204);
         }
+      } else if (sub === 'restore' && req.method === 'POST') {
+        const { deletedAt } = await readJson(req);
+        task = store.transaction(() => store.restore(id, deletedAt));
+        if (!task) throw new HttpError(409, 'Undo expired or the task has changed.');
       } else if (!sub) {
         if (req.method === 'GET') task = store.get(id);
         else if (req.method === 'PATCH') {
@@ -444,8 +468,16 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
           task = store.transaction(() => {
             const current = store.get(id);
             checkExpected(current, body.expected);
+            const active = store.listActiveRuns().find(r => r.taskId === id);
+            if (active && current) {
+              const moved = body.status && body.status !== current.status && body.status !== 'done';
+              const changedRepo = body.repository !== undefined && body.repository !== current.repository;
+              const changedPr = body.pullRequestNumber !== undefined && body.pullRequestNumber !== current.pullRequestNumber;
+              if (moved || changedRepo || (changedPr && active.kind === 'reviewer')) {
+                throw new HttpError(409, 'Stop the active agent before moving this task or changing its target.');
+              }
+            }
             if (current && body.status === 'done' && current.status !== 'done') {
-              const active = store.listActiveRuns().find(r => r.taskId === id);
               if (body.agentId !== undefined) {
                 if (current.status !== 'pr' || active?.kind !== 'reviewer' || active.status !== 'running' || active.agentId !== body.agentId) {
                   throw new HttpError(409, 'Only the current reviewer can report a merge.');
@@ -455,7 +487,13 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
             return store.update(id, body);
           });
         }
-        else if (req.method === 'DELETE') return deleteTask(store, id) ? send(res, 204) : send(res, 404, { error: 'not found' });
+        else if (req.method === 'DELETE') {
+          const updatedAt = searchParams.get('updatedAt');
+          const deletedAt = deleteTask(store, id, updatedAt === null ? undefined : { updatedAt });
+          if (!deletedAt) return send(res, 404, { error: 'not found' });
+          res.setHeader('X-Deleted-At', deletedAt);
+          return send(res, 204);
+        }
       } else if (sub === 'steps') {
         if (!index && req.method === 'POST') {
           task = store.addStep(id, await readJson(req));

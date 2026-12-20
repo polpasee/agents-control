@@ -48,7 +48,7 @@ async function board({ startOf, usage = stubUsage(), heavyLockAlert = () => null
   store.updateSettings({ repositories: { 'org/app': { path: repo } } });
   process.env.CT_BIN = join(import.meta.dirname, '..', 'bin', 'ct');
   const busy = { v: false };
-  const probes = { load: () => 1, freeDiskGb: () => 500, groupBusy: () => busy.v, ...(startOf && { startOf }), ...(heavyLockAlert && { heavyLockAlert }) };
+  const probes = { prHead: () => 'a'.repeat(40), prDiff: () => '', load: () => 1, freeDiskGb: () => 500, groupBusy: () => busy.v, ...(startOf && { startOf }), ...(heavyLockAlert && { heavyLockAlert }) };
   let port;
   const runner = createRunner(store, { claudeBin: bin, codexBin: bin, agyBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 100, usage, probes, boardUrl: () => `http://localhost:${port}` });
   const server = createServer(store, stubUsage(), { get: () => ({}) }, runner);
@@ -304,9 +304,9 @@ test('a paused agent and a run with stall detection off are never stalled', asyn
   const run = runner.run(task.id);
   await waitFor(() => readFileSync(run.logPath, 'utf8').includes('"system"'), 'the agent to write');
   const now = Date.now();
-  await call('POST', `/tasks/${task.id}/pause`, {});
+  await call('POST', `/tasks/${task.id}/pause`, { runId: run.id });
   assert.deepEqual(runner.tick(now + 200 * MIN).stalled, []);
-  await call('POST', `/tasks/${task.id}/resume`, {});
+  await call('POST', `/tasks/${task.id}/resume`, { runId: run.id });
   assert.ok(store.getRun(run.id).resumedAt, 'a resume is a sign of life');
   await call('PATCH', '/claim-conditions', { stallMinutes: null });
   assert.deepEqual(runner.tick(now + 200 * MIN).stalled, []);

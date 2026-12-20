@@ -127,7 +127,7 @@ export const CODING_STATES = ['explore', 'plan', 'implement'];
 // overrideHold = true (honored only when drain is false) skips QUEUE-HOLD for that one owner-approved card; every other
 // blocker and per-card check still applies, and Drain never uses it.
 // Critical cards pass every quota gate: the drain band, an unknown or stale reading and the 95% skip.
-export function evaluateClaim({ tasks, repositories, conditions: c, activeRuns, usage, load, freeDiskGb, supported, limits = {}, queueLimit = null, authKeyMissing = () => null, now = Date.now(), drain = true, overrideHold = false, lastRunOf = () => null, mainRed = {} }) {
+export function evaluateClaim({ tasks, repositories, conditions: c, activeRuns, usage, load, freeDiskGb, supported, limits = {}, queueLimit = null, authKeyMissing = () => null, now = Date.now(), drain = true, overrideHold = false, retry = false, lastRunOf = () => null, mainRed = {} }) {
   const blockers = [];
   const coding = activeRuns.filter((r) => (r.kind ?? 'coder') === 'coder');
   if (drain && c.claimNew === false) blockers.push({ reason: 'NO-NEW-CLAIMS', message: 'Drain finishes reviews, verifies and rework and claims no new card' });
@@ -163,7 +163,7 @@ export function evaluateClaim({ tasks, repositories, conditions: c, activeRuns, 
     let reason = null;
     if (t.needsInput || onHold(t)) reason = { reason: 'HOLD' };
     else if (activeRuns.some((r) => r.taskId === t.id)) reason = { reason: 'AGENT-ACTIVE' };
-    else if (last && ['failed', 'stopped'].includes(last.status) && !((last.round ?? 1) === 1 && mayRetry(last, t.attemptCount ?? 0, c.maxAttempts))) reason = { reason: 'LAST-RUN-FAILED', status: last.status, error: last.error ?? null };
+    else if (!retry && last && ['failed', 'stopped'].includes(last.status) && !((last.round ?? 1) === 1 && mayRetry(last, t.attemptCount ?? 0, c.maxAttempts))) reason = { reason: 'LAST-RUN-FAILED', status: last.status, error: last.error ?? null };
     else if (!repositories[t.repository]) reason = { reason: 'NO-REPO-PROFILE', repository: t.repository ?? null };
     else if (mainRed[t.repository] && mainRed[t.repository].fixTaskId !== t.id) reason = { reason: 'MAIN-RED', repository: t.repository, fixTaskId: mainRed[t.repository].fixTaskId ?? null };
     else if (c.repositories && !c.repositories.includes(t.repository)) reason = { reason: 'REPO-NOT-ALLOWED', repository: t.repository };

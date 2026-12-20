@@ -10,6 +10,15 @@ const TEST_PATH = /(^|\/)(tests?|__tests__|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(
 const MIGRATION_PATH = /(^|\/)(drizzle|migrations?)\/[^/]+\.(sql|ts|js)$/;
 const DEP_LINE = /^[+-]\s+"((?:@[\w.-]+\/)?[\w.-]+)":\s*"(?:[\^~]|>=?|<=?)?\d[^"]*",?$/;
 
+export function prHead(repo, pr, ghBin = process.env.GH_BIN || join(homedir(), '.local', 'bin', 'gh')) {
+  try {
+    const info = JSON.parse(execFileSync(ghBin, ['pr', 'view', String(pr), '--repo', repo, '--json', 'number,state,isDraft,headRefOid'],
+      { cwd: tmpdir(), encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }));
+    if (info.number === pr && info.state === 'OPEN' && info.isDraft === false && /^[0-9a-f]{40}$/.test(info.headRefOid)) return info.headRefOid;
+  } catch { /* An unverified PR cannot be reviewed. */ }
+  return null;
+}
+
 export function prSize(repo, pr, ghBin = process.env.GH_BIN || join(homedir(), '.local', 'bin', 'gh')) {
   const gh = (...args) => execFileSync(ghBin, args, { cwd: tmpdir(), encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   let d;

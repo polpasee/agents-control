@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fmtMinutes, fmtWholeDollars, formatPrTick, prsStacks, seriesColor } from '../public/format.js';
+import { fmtMinutes, fmtWholeDollars, formatPrTick, prsStacks, seriesColor, spendSummary } from '../public/format.js';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -144,4 +144,14 @@ test('the Performance tab renders three trend charts from /api/performance trend
   assert.match(app, /const span = Math\.round\(/);
   for (const key of ['rounds', 'steps13', 'step4', 'step5', 'queue', 'total']) assert.match(app, new RegExp(`\\['${key}', `));
   assert.doesNotMatch(app, /\['todo', 'Todo wait'|'Average total', '--lime'/);
+});
+
+test('task average and cost per acceptance include all priced models and all steps', () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    family: i < 5 ? 'one' : 'two', cost: 0.5, allStepsCost: i < 5 ? 1 : 9, score: i < 5 ? 8 : 7,
+  }));
+  rows.push({ cost: null, allStepsCost: 50, score: 10 });
+  assert.deepEqual(spendSummary(rows), { n: 10, total: 50, avg: 5, perOk: 10 });
+  assert.deepEqual(spendSummary([]), { n: 0, total: 0, avg: null, perOk: null });
+  assert.equal(spendSummary(rows.slice(5)).perOk, null);
 });

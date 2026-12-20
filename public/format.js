@@ -35,3 +35,11 @@ export const seriesColor = (name) => {
   for (const ch of String(name)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return `var(${SERIES_COLOR_MAP[name] ?? SERIES_FALLBACK[h % SERIES_FALLBACK.length]})`;
 };
+
+export function spendSummary(rows) {
+  const priced = rows.filter(r => r.cost != null);
+  const total = priced.reduce((sum, r) => sum + r.allStepsCost, 0);
+  const accepted = priced.filter(r => r.score >= 8).length;
+  const n = priced.length;
+  return { n, total, avg: n ? total / n : null, perOk: accepted ? total / accepted : null };
+}

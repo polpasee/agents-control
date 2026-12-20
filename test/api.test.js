@@ -49,6 +49,23 @@ test('a retried create returns one card, even after edits, and cannot resurrect 
   await call('DELETE', `/tasks/${next.body.id}`);
 });
 
+test('a stale editor cannot delete a changed task and undo applies once to that deletion', async () => {
+  const { body: task } = await call('POST', '/tasks', { title: 'Sample' });
+  const path = '/tasks/' + task.id;
+  const { body: changed } = await call('PATCH', path, { title: 'Updated' });
+  const remove = version => fetch(base + path + '?updatedAt=' + encodeURIComponent(version), { method: 'DELETE' });
+  assert.equal((await remove(task.updatedAt)).status, 409);
+  const response = await remove(changed.updatedAt);
+  assert.equal(response.status, 204);
+  const deletedAt = response.headers.get('x-deleted-at');
+  assert.ok(deletedAt);
+  const undo = stamp => call('POST', path + '/restore', { deletedAt: stamp });
+  assert.equal((await undo('previous')).status, 409);
+  assert.equal((await undo(deletedAt)).body.title, 'Updated');
+  assert.equal((await undo(deletedAt)).status, 409);
+  await call('DELETE', path);
+});
+
 test('create, move, and delete a task', async () => {
   const created = await call('POST', '/tasks', {
     title: 'Add login', repository: 'org/app', priority: 'high',

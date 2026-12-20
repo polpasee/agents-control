@@ -50,4 +50,29 @@ test('a failed refresh preserves the timestamp, hides the live stream and retrie
   await load();
   assert.equal($('#connection-state').textContent, 'Online');
   assert.equal(stream, true);
+  context.meta.runnerEnabled = true;
+  context.runnerState = null;
+  await load();
+  assert.equal($('#connection-state').textContent, 'Degraded');
+  assert.equal(stream, false);
+  context.runnerState = {};
+  await load();
+  assert.equal($('#connection-state').textContent, 'Online');
+  assert.equal(stream, true);
+});
+
+test('polling restores the exact action, with card and search fallbacks', () => {
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const focus = [];
+  const button = { focus: opts => focus.push(['button', opts.preventScroll]) };
+  const card = { focus: () => focus.push('card'), querySelector: q => q === '[data-act="review"]' ? button : null };
+  const restore = runInNewContext(source.slice(source.indexOf('function restoreBoardFocus'), source.indexOf('function renderBoard(')) + '\nrestoreBoardFocus', {
+    CSS: { escape: String },
+    board: { querySelector: q => q === '.card[data-id="demo"]' ? card : null },
+    $: q => ({ focus: () => focus.push(q) }),
+  });
+  restore('demo', 'review');
+  restore('demo', 'run');
+  restore('gone', 'review');
+  assert.deepEqual(focus, [['button', true], 'card', '#task-search']);
 });

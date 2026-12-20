@@ -252,6 +252,10 @@ test('ct ci checks live PR text before accepting green CI in a privacy-enabled c
     assert.doesNotMatch(bad.out, /HiddenFixture|CI GREEN/);
     b.gh({ 'repo view': 'o/r', 'pr view 7': { ...view, body: 'Summary' } });
     assert.match((await b.ct('ci', '7')).out, /CI GREEN/);
+    b.gh({ 'repo view': 'o/r', 'pr view 7': { ...view, body: 'Summary', headRefOid: 'a'.repeat(40) } });
+    const changed = await b.ct('ci', '7');
+    assert.equal(changed.code, 1);
+    assert.match(changed.out, /local HEAD differs/);
   } finally {
     b.close();
   }

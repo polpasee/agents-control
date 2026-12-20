@@ -217,7 +217,7 @@ export function openStore(path) {
     return task && !task.deletedAt ? task : null;
   };
   const save = (task) => {
-    task.updatedAt = new Date().toISOString();
+    task.updatedAt = new Date(Math.max(Date.now(), (Date.parse(task.updatedAt) || 0) + 1)).toISOString();
     upsert.run(task.id, JSON.stringify(task));
     return task;
   };
@@ -467,10 +467,21 @@ export function openStore(path) {
     delete(id) {
       const task = get(id);
       if (!task) return false;
-      task.deletedAt = new Date().toISOString();
+      task.deletedAt = new Date(Math.max(Date.now(), Date.parse(task.updatedAt) + 1)).toISOString();
       save(task);
       promote();
-      return true;
+      return task.deletedAt;
+    },
+
+    restore(id, deletedAt) {
+      const task = JSON.parse(selectOne.get(id)?.data ?? 'null');
+      if (!task?.deletedAt || task.deletedAt !== deletedAt || Date.now() - Date.parse(deletedAt) > 15000) return null;
+      if (task.queuedAt) assertQueueRoom();
+      else if (!fits(task, task.status)) throw new LimitError('No free slot to restore this task.');
+      delete task.deletedAt;
+      save(task);
+      promote();
+      return get(id);
     },
 
     addStep(id, input) {

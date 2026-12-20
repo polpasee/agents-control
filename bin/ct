@@ -101,6 +101,7 @@ async function ci(pr) {
   const view = ghJson('pr', 'view', pr, '--json', fields);
   const repo = out('gh', ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner']);
   if (!view || !repo) fail(`CI UNKNOWN gh could not answer: ${blocked}`);
+  if (!view.headRefOid || view.headRefOid !== git('rev-parse', 'HEAD')) fail(`CI UNKNOWN local HEAD differs from the PR head: ${blocked}`);
   if (privacy) {
     const check = spawnSync(process.execPath, ['scripts/privacy.mjs', 'text'], {
       cwd: git('rev-parse', '--show-toplevel'), input: [view.headRefName, view.title, view.body].join('\n'), stdio: ['pipe', 'ignore', 'inherit'],
