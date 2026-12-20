@@ -10,6 +10,14 @@ export const BOARD_COLUMNS = [
 
 const PRIORITY_ORDER = { critical: 0, high: 1, normal: 2, low: 3 };
 
+export function filterTasks(tasks, { query = '', repository, priority, model }) {
+  const term = query.trim().toLowerCase();
+  return tasks.filter(t => (!repository || t.repository === repository)
+    && (!priority || t.priority === priority)
+    && (!model || [t.codingModel, t.verificationModel, t.prModel].includes(model))
+    && (!term || [t.id, t.title, t.description, t.repository].some(value => value?.toLowerCase().includes(term))));
+}
+
 // Active cards first: priority, then workflow state (so a merged column groups its cards by state), then age.
 // Queued cards after them, by state and then in the board's promotion order (queuePosition, from the server).
 export function cardsOfColumn(tasks, column) {

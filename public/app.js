@@ -5,7 +5,7 @@ import { createTopology3D, centreShift } from './topology3d.js';
 import { SPACE, PHASE, phaseOf, progressOf, skyShadows } from './topology-theme.js';
 import { optionsHtml, keepStoredOption } from './select-options.js';
 import { changes } from './edits.js';
-import { BOARD_COLUMNS, cardsOfColumn, cardTitleHtml, dialogTitleHtml, dropStatus, isQueueHoldOnly, onHold, queueBadge, reworkBadgeHtml, withReviewerFixes } from './board.js';
+import { BOARD_COLUMNS, cardsOfColumn, cardTitleHtml, dialogTitleHtml, dropStatus, filterTasks, isQueueHoldOnly, onHold, queueBadge, reworkBadgeHtml, withReviewerFixes } from './board.js';
 import { fmtMinutes, fmtWholeDollars, formatPrTick, prsStacks, seriesColor } from './format.js';
 
 const COLUMNS = {
@@ -54,6 +54,7 @@ const fmtEvery = (sec) => fmtDur(sec * 1000).replace(/ 00[sm]$/, '');
 async function api(method, path, body) {
   const res = await fetch(`/api${path}`, {
     method,
+    signal: method === 'GET' ? AbortSignal.timeout(12000) : undefined,
     headers: body ? { 'content-type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -126,7 +127,7 @@ function cardHtml(t, i, merged) {
   }
   const queue = queueBadge(t, tasks, Date.now());
   return `
-    <article class="card" draggable="true" data-id="${esc(t.id)}" style="animation-delay:${i * 40}ms">
+    <article class="card" tabindex="0" aria-label="${esc(t.title)}" draggable="true" data-id="${esc(t.id)}" style="animation-delay:${i * 40}ms">
       <div class="card-top">
         <span class="card-lead"><span class="pill ${esc(t.priority)}">${esc(t.priority)}</span>${reworkBadgeHtml(t)}${onHold(t) ? '<span class="pill hold" title="A description line starts with HOLD: automatic claiming skips this card">HOLD</span>' : ''}${t.needsInput ? `<span class="pill need-input" title="${esc(t.needsInput.question)}">NEED INPUT</span>` : ''}${t.status === 'done' && t.lastError?.startsWith('cleanup ') ? `<span class="pill need-input" title="${esc(t.lastError)}">CLEANUP FAILED</span>` : ''}${(runnerState?.runner?.alerts ?? []).filter((a) => a.taskId === t.id).map((a) => `<span class="pill alert" title="${esc(a.message)}">${esc(a.kind)}</span>`).join('')}</span>
         ${merged ? `<span class="pill state-badge" data-state="${esc(t.status)}">${esc(COLUMNS[t.status][1])}</span>` : ''}
@@ -190,7 +191,7 @@ async function agentAction(act, id, opts = {}) {
   if (act === 'log') return openLog(runsByTask.get(id), tasks.find((t) => t.id === id));
   if (act === 'stop' && !confirmStop()) return;
   if (act === 'start') {
-    if (!dialog.open || editingId !== id || form.inert || !form.reportValidity()) return;
+    if (!dialog.open || editingId !== id || form.inert || !form.reportValidity() || form.elements.status.value !== 'todo') return;
     form.inert = true;
     $('#form-error').textContent = '';
     $('#start-override').hidden = true;
@@ -368,32 +369,128 @@ $('#log-pause').addEventListener('click', () => {
   agentAction(run?.status === 'paused' ? 'resume' : 'pause', editingId);
 });
 
-function renderBoard() {
+const phoneBoard = matchMedia('(max-width: 620px)');
+const search = $('#task-search');
+const repoFilter = $('#filter-repo');
+const priorityFilter = $('#filter-priority');
+const modelFilter = $('#filter-model');
+let listView = true;
+let selectedColumn = 'all';
+
+// Keep the selection even if the last matching task disappears on a poll.
+function syncOptions(select, values) {
+  const options = [...new Set([...values, select.value].filter(Boolean))].sort();
+  if (select.length === options.length + 1 && options.every((value, i) => select.options[i + 1].value === value)) return;
+  const selected = select.value;
+  select.length = 1;
+  for (const value of options) select.add(new Option(value, value));
+  select.value = selected;
+}
+
+function renderWelcome() {
+  const count = Object.keys(settings.repositories).length;
+  $('#repo-setup').textContent = count ? `${count} configured. Choose one when creating a task.` : 'Add a local checkout to let agents work on your code.';
+  const drain = runnerState ? ` · Drain ${runnerState.scheduler.jobs.drain.enabled ? 'on' : 'off'}` : '';
+  $('#agent-mode').textContent = meta.runnerEnabled ? 'Agents enabled' + drain : 'Manual mode';
+  $('#agent-setup').textContent = meta.runnerEnabled
+    ? 'Drain can start eligible tasks automatically. Agents can push and merge code.'
+    : 'Agents are off. You can manage tasks manually or review how to enable automation.';
+}
+
+const stages = ['all', ...BOARD_COLUMNS.map(c => c.key)];
+$('#board-states').innerHTML = ['All', 'Todo', 'Coding', 'Verify', 'PR', 'Done'].map((label, i) =>
+  `<button data-stage="${stages[i]}"><b></b>${label}</button>`).join('');
+
+function renderBoard(resetScroll = false) {
+  $('#getting-started').hidden = tasks.length !== 0;
+  $('#board-tools').hidden = !tasks.length;
+  if (!tasks.length) renderWelcome();
+  syncOptions(repoFilter, tasks.map(t => t.repository));
+  syncOptions(modelFilter, tasks.flatMap(t => [t.codingModel, t.verificationModel, t.prModel]));
+  const filtered = filterTasks(tasks, { query: search.value, repository: repoFilter.value, priority: priorityFilter.value, model: modelFilter.value });
+  const filterCount = [repoFilter, priorityFilter, modelFilter].filter(el => el.value).length;
+  const filtering = filterCount > 0 || !!search.value.trim();
+  $('#toggle-filters').textContent = filterCount ? `Filters (${filterCount})` : 'Filters';
+  $('#filter-result').hidden = !filtering;
+  const list = phoneBoard.matches && listView;
+  $('#view-kanban').classList.toggle('list-view', list);
+  const selected = list ? selectedColumn : 'all';
+  const groups = BOARD_COLUMNS.map(c => cardsOfColumn(filtered, c));
+  const counts = [filtered.length, ...groups.map(items => items.length)];
+  for (const [i, button] of [...$('#board-states').children].entries()) {
+    button.querySelector('b').textContent = counts[i];
+    button.setAttribute('aria-pressed', String(selected === button.dataset.stage));
+  }
+  const visible = counts[stages.indexOf(selected)];
+  $('#result-count').textContent = `${visible} of ${tasks.length} tasks`;
+  board.hidden = !visible;
+  $('#no-matches').hidden = !tasks.length || !board.hidden;
+  const focused = document.activeElement.closest('.card')?.dataset.id;
   // The columns are rebuilt on every poll, so each one's scroll position is put back afterwards.
   const scrolled = Object.fromEntries([...board.querySelectorAll('.column')].map((c) => [c.dataset.col, c.querySelector('.column-cards').scrollTop]));
-  board.innerHTML = BOARD_COLUMNS.map((column) => {
-    const items = cardsOfColumn(tasks, column);
+  board.innerHTML = BOARD_COLUMNS.map((column, index) => {
+    const items = groups[index];
+    if (list && (!items.length || (selected !== 'all' && selected !== column.key))) return '';
     const merged = column.states.length > 1;
     const [step, name] = merged ? [column.steps, column.title] : COLUMNS[column.states[0]];
     // The merged column is the coding slot: Steps 1-3 share its one limit.
     const limit = settings.limits[merged ? column.key : column.states[0]];
     // Queued cards wait for a slot and hold none, so the counts are of active cards only.
-    const active = items.filter((t) => !t.queuedAt);
-    const queued = items.length - active.length;
+    const total = tasks.filter(t => column.states.includes(t.status));
+    const active = total.filter((t) => !t.queuedAt);
+    const queued = total.length - active.length;
     return `
       <section class="column" data-col="${column.key}">
         <div class="column-head">
           ${step ? `<span class="column-step">${step}</span>` : ''}
-          <span class="column-name">${name}</span>${column.key === 'todo' ? '<button type="button" class="btn icon-only column-add" data-new-task aria-label="New task" title="New task">+</button>' : ''}
+          <span class="column-name">${name}</span>
+          ${filtering ? `<span class="match-count">${items.length} shown</span>` : ''}
           <span class="column-count${limit && active.length >= limit ? ' full' : ''}"${limit ? ` title="Limit ${limit}"` : ''}>${active.length}${limit ? ` / ${limit}` : ''}${queued ? ` +${queued} queued` : ''}</span>
         </div>
         <div class="column-cards">${items.map((t, i) => cardHtml(t, i, merged)).join('')}</div>
       </section>`;
   }).join('');
-  for (const col of board.querySelectorAll('.column')) col.querySelector('.column-cards').scrollTop = scrolled[col.dataset.col] ?? 0;
+  if (!resetScroll) {
+    for (const col of board.querySelectorAll('.column')) col.querySelector('.column-cards').scrollTop = scrolled[col.dataset.col] ?? 0;
+  } else board.scrollTo(0, 0);
+  if (focused) board.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   // The cards fade in once; the rebuild of every poll must not replay it.
   setTimeout(() => board.classList.add('settled'), 2000);
 }
+
+function resetFilters() {
+  search.value = repoFilter.value = priorityFilter.value = modelFilter.value = '';
+  selectedColumn = 'all';
+}
+for (const button of document.querySelectorAll('.reset-filters')) button.addEventListener('click', () => {
+  resetFilters();
+  renderBoard(true);
+});
+$('#toggle-filters').addEventListener('click', e => {
+  const open = $('#board-filters').classList.toggle('expanded');
+  e.currentTarget.setAttribute('aria-expanded', String(open));
+});
+$('#toggle-layout').addEventListener('click', e => {
+  listView = !listView;
+  const label = listView ? 'Switch to board view' : 'Switch to list view';
+  e.currentTarget.title = label;
+  e.currentTarget.setAttribute('aria-label', label);
+  renderBoard(true);
+});
+$('#board-states').addEventListener('click', e => {
+  const stage = e.target.closest('button')?.dataset.stage;
+  if (!stage) return;
+  selectedColumn = stage;
+  renderBoard(true);
+});
+phoneBoard.addEventListener('change', () => { if (tasks.length) renderBoard(true); });
+$('#board-tools').addEventListener('input', () => renderBoard(true));
+board.addEventListener('keydown', e => {
+  if (e.target.matches('.card') && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    e.target.click();
+  }
+});
 
 board.addEventListener('click', (e) => {
   const action = e.target.closest('[data-act]');
@@ -503,7 +600,6 @@ function renderControl() {
   renderFocus(cards);
   renderStats();
   dimLog();
-  showControlLog(currentView() === 'control');
   renderWaiting();
   if (three) {
     topo3d.setModel(topologyModel());
@@ -946,6 +1042,8 @@ window.addEventListener('hashchange', () => {
 // ---------- Dialog: input (left) ----------
 
 function buildForm() {
+  form.elements.status.innerHTML = meta.statuses.map(s => `<option value="${esc(s)}">${esc(COLUMNS[s][1])}</option>`).join('');
+  for (const priority of meta.priorities) $('#filter-priority').add(new Option(priority, priority));
   form.priority.innerHTML = meta.priorities.map((p) => `<option value="${p}">${p}</option>`).join('');
   const modelOptions = optionsHtml(meta.models, esc);
   const effortOptions = optionsHtml(meta.efforts, esc);
@@ -956,13 +1054,18 @@ function buildForm() {
 
 const NEW_TASK_DEFAULTS = { priority: 'normal', verificationModel: 'claude-opus-5-5', verificationEffort: 'medium', prModel: 'claude-opus-5-5' };
 const FORM_FIELDS =['title', 'repository', 'priority', 'description', ...ROLES.flatMap(([r]) => [`${r}Model`, `${r}Effort`])];
-const taskValues = () => Object.fromEntries(FORM_FIELDS.map(f => [f, form[f].value]));
+const taskValues = () => Object.fromEntries((editingId ? [...FORM_FIELDS, 'status'] : FORM_FIELDS).map(f => [f, form.elements[f].value]));
 let originalTask, initialValues;
 
 function updateStartLabel() {
   $('#start-task').textContent = Object.keys(changes(initialValues, taskValues())).length ? '▶ Save & Start' : '▶ Start';
 }
 form.addEventListener('input', updateStartLabel);
+form.elements.status.addEventListener('change', () => {
+  $('#form-error').textContent = '';
+  $('#start-task').hidden = !meta.runnerEnabled || originalTask.status !== 'todo' || form.elements.status.value !== 'todo';
+  $('#start-override').hidden = true;
+});
 
 async function saveEdits(starting) {
   const values = taskValues();
@@ -988,7 +1091,9 @@ function openDialog(task) {
     if (form[f].tagName === 'SELECT') keepStoredOption(form[f], v, (x) => new Option(x, x));
     form[f].value = v;
   }
-  originalTask = Object.fromEntries(FORM_FIELDS.map(f => [f, task?.[f] ?? '']));
+  $('#move-field').hidden = !task;
+  form.elements.status.value = task?.status ?? 'todo';
+  originalTask = Object.fromEntries([...FORM_FIELDS, 'status'].map(f => [f, task?.[f] ?? '']));
   initialValues = taskValues();
   updateStartLabel();
   deleteBtn.hidden = !task;
@@ -1008,6 +1113,7 @@ form.addEventListener('submit', async (e) => {
   form.inert = true;
   try {
     await (editingId ? saveEdits(false) : api('POST', '/tasks', taskValues()));
+    if (!editingId) resetFilters();
     dialog.close();
     await load();
   } catch (err) {
@@ -1310,8 +1416,10 @@ settingsForm.addEventListener('submit', async (e) => {
 });
 $('#cancel-settings').addEventListener('click', fillSettings);
 
-// The + after the Todo column's title (the board is redrawn on every poll, so the click is caught on the board).
-board.addEventListener('click', (e) => { if (e.target.closest('[data-new-task]')) { e.stopPropagation(); openDialog(null); } }, true);
+for (const button of document.querySelectorAll('[data-new-task]')) button.addEventListener('click', () => openDialog(null));
+for (const link of document.querySelectorAll('[data-settings]')) link.addEventListener('click', () => {
+  $(`#setting-tabs [data-stab="${link.dataset.settings}"]`).click();
+});
 $('#close-dialog').addEventListener('click', () => dialog.close());
 $('#cancel-dialog').addEventListener('click', () => dialog.close());
 dialog.addEventListener('close', () => { editingId = null; stopLog(); });
@@ -1410,7 +1518,6 @@ let perfPage = 0;
 let perfSize = 5;
 let perfRange = 'month';
 let prsAccumulate = true;
-let perfReq = 0;
 
 const effortLabel = (e) => EFFORT_LABEL[e] ?? e;
 const svgText = (x, y, cls, text, attrs = '') => `<text x="${x}" y="${y}" class="${cls}" ${attrs}>${esc(text)}</text>`;
@@ -1867,22 +1974,51 @@ function showView() {
 document.querySelectorAll('.origin').forEach((el) => { el.textContent = location.origin; });
 
 window.addEventListener('hashchange', () => {
-  showView();
+  if (meta) showView();
   load();
 });
 
 // ---------- Data ----------
 
+let refreshId = 0;
+let refreshing = false;
+function connection(state) {
+  $('#connection').dataset.state = state.toLowerCase();
+  if ($('#connection-state').textContent !== state) $('#connection-state').textContent = state;
+  if (state === 'Online') {
+    const now = new Date();
+    $('#last-updated').dateTime = now.toISOString();
+    $('#last-updated').textContent = `Updated ${now.toLocaleTimeString()}`;
+    if (currentView() === 'control') showControlLog(true);
+  } else showControlLog(false);
+}
+
 async function load() {
+  const id = ++refreshId;
+  refreshing = true;
+  try {
+    if (!meta) await initialize();
+    if (id !== refreshId) return;
+    await refreshView(id);
+    if (id === refreshId) connection('Online');
+  } catch (err) {
+    if (id === refreshId) connection(navigator.onLine ? 'Reconnecting' : 'Offline');
+  } finally {
+    if (id === refreshId) refreshing = false;
+  }
+}
+
+async function refreshView(id) {
   if (currentView() === 'setting') {
-    usageData = await api('GET', '/usage');
+    const usage = await api('GET', '/usage');
+    if (id !== refreshId) return;
+    usageData = usage;
     renderUsage(usageData);
     return;
   }
   if (currentView() === 'performance') {
-    const req = ++perfReq;
     const [perf, prs, usage] = await Promise.all([api('GET', `/performance?range=${perfRange}`), api('GET', `/prs-per-day?range=${perfRange}`), api('GET', '/usage')]);
-    if (req !== perfReq) return;
+    if (id !== refreshId) return;
     [perfData, prsData, usageData] = [perf, prs, usage];
     renderUsage(usageData);
     renderKpis(perfData.kpis, prsData);
@@ -1892,8 +2028,10 @@ async function load() {
     renderPerfTable(perfData.rows);
     return;
   }
+  const result = await Promise.all([api('GET', '/tasks'), api('GET', '/usage'), api('GET', '/settings'), api('GET', '/runs')]);
+  if (id !== refreshId) return;
   let runs;
-  [tasks, usageData, settings, runs] = await Promise.all([api('GET', '/tasks'), api('GET', '/usage'), api('GET', '/settings'), api('GET', '/runs')]);
+  [tasks, usageData, settings, runs] = result;
   allRuns = runs;
   runsByTask = new Map();
   for (const r of runs) if (!runsByTask.has(r.taskId)) runsByTask.set(r.taskId, r); // newest first
@@ -1907,11 +2045,19 @@ async function load() {
   renderUsage(usageData);
   if (currentView() === 'control') {
     if (graphMode === '3d') await loadTools();
+    if (id !== refreshId) return;
     renderControl();
   }
   if (dialog.open && editingId) {
     const task = tasks.find((t) => t.id === editingId);
-    if (task) renderRunDetail(task);
+    if (task) {
+      if (form.elements.status.value === initialValues.status && task.status !== initialValues.status) {
+        originalTask.status = initialValues.status = form.elements.status.value = task.status;
+        $('#start-task').hidden = !meta.runnerEnabled || task.status !== 'todo';
+        $('#start-override').hidden = true;
+      }
+      renderRunDetail(task);
+    }
   }
 }
 
@@ -1928,6 +2074,7 @@ async function loadRunner() {
   } catch {
     runnerState = null;
   }
+  if (!$('#getting-started').hidden) renderWelcome();
   renderRunner();
 }
 
@@ -2122,19 +2269,31 @@ function renderCheckup(s, conditions, nowMs, runner) {
   $('#cr-checkup').innerHTML = `<h3${status === 'Blocking' ? ' class="over"' : ''}>Check-up${status ? `: ${status}` : ''}</h3>${rows.map(([k, v, over]) => `<div class="cr-row${over ? ' over' : ''}"><span>${esc(k)}</span><b>${esc(String(v))}</b></div>`).join('')}`;
 }
 
-meta = await api('GET', '/meta');
-// A board already running during an upgrade predates this flag and always has a Runner.
-meta.runnerEnabled ??= true;
-buildForm();
-showView();
-await load();
-setInterval(load, 5000);
-if (meta.runnerEnabled) {
-  await loadRunner();
-  setInterval(loadRunner, 5000);
-  setInterval(renderRunner, 1000);
-} else {
-  $('#cr-timers').innerHTML = '<span class="cr-timer-off">Board only · Agents off</span>';
-  $('.usage-wrap').hidden = true;
-  $('#cr-checkup').textContent = 'Scheduler off. See Setting → Scheduler to enable agents.';
+async function initialize() {
+  const info = await api('GET', '/meta');
+  if (meta) return;
+  meta = info;
+  // A board already running during an upgrade predates this flag and always has a Runner.
+  meta.runnerEnabled ??= true;
+  buildForm();
+  showView();
+  if (meta.runnerEnabled) {
+    loadRunner();
+    setInterval(loadRunner, 5000);
+    setInterval(renderRunner, 1000);
+  } else {
+    $('#cr-timers').innerHTML = '<span class="cr-timer-off">Board only · Agents off</span>';
+    $('.usage-wrap').hidden = true;
+    $('#cr-checkup').textContent = 'Scheduler off. See Setting → Scheduler to enable agents.';
+  }
 }
+
+window.addEventListener('offline', () => {
+  refreshId++;
+  refreshing = false;
+  connection('Offline');
+});
+window.addEventListener('online', () => { connection('Reconnecting'); load(); });
+// A local board can still be reachable when the browser reports no internet.
+setInterval(() => { if (!refreshing) load(); }, 5000);
+load();

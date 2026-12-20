@@ -21,6 +21,10 @@
         <h1>Agents Control</h1>
       </div>
     </div>
+    <div id="connection" data-state="connecting">
+      <span id="connection-state" role="status">Connecting</span>
+      <time id="last-updated">Awaiting data</time>
+    </div>
     <nav class="tabs">
       <a class="tab" href="#kanban" data-view="kanban">Kanban</a>
       <a class="tab" href="#control" data-view="control">Control Room</a>
@@ -40,7 +44,39 @@
   </div>
 
   <main id="view-kanban">
-    <div class="board" id="board"></div>
+    <section class="welcome" id="getting-started" hidden aria-labelledby="welcome-title">
+      <div class="eyebrow">Getting started</div>
+      <h2 id="welcome-title">Create your first task</h2>
+      <p>Give it a title and describe what needs to change. New tasks appear in Todo.</p>
+      <button class="btn primary" data-new-task>+ Create first task</button>
+      <ol>
+        <li><strong>Track progress</strong>Drag a card between columns or open it, choose Move to and save.</li>
+        <li><strong>Connect a repository <small>Optional</small></strong><span id="repo-setup"></span> <a href="#setting" data-settings="repos">Repositories ↗</a></li>
+        <li><strong id="agent-mode"></strong><span id="agent-setup"></span> <a href="#setting" data-settings="scheduler">Scheduler ↗</a></li>
+      </ol>
+    </section>
+    <div id="board-tools" hidden>
+      <div class="board-tools">
+        <label class="search-box">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input type="search" id="task-search" aria-label="Search tasks" placeholder="Search tasks" autocomplete="off">
+        </label>
+        <button class="btn phone-only" id="toggle-filters" aria-expanded="false" aria-controls="board-filters">Filters</button>
+        <div id="board-filters">
+          <select id="filter-repo" aria-label="Filter by repository"><option value="">All repositories</option></select>
+          <select id="filter-priority" aria-label="Filter by priority"><option value="">All priorities</option></select>
+          <select id="filter-model" aria-label="Filter by model"><option value="">All models</option></select>
+        </div>
+        <button class="btn phone-only" id="toggle-layout" aria-label="Switch to board view" title="Switch to board view">
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" fill="currentColor"><path d="M1 2h4v14H1zM7 2h4v10H7zM13 2h4v12h-4z"/></svg>
+        </button>
+        <button class="btn primary" data-new-task aria-label="New task">+ New<span> task</span></button>
+      </div>
+      <div id="filter-result" hidden><span role="status" id="result-count"></span><button class="reset-filters">Clear filters</button></div>
+      <div id="board-states" role="group" aria-label="Task status"></div>
+    </div>
+    <div class="board" id="board" hidden></div>
+    <div id="no-matches" hidden><h2>No matching tasks</h2><button class="reset-filters">Show all tasks</button></div>
   </main>
 
   <main id="view-control" class="control" hidden>
@@ -423,6 +459,7 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
         <section class="pane pane-input">
           <div class="pane-label">Task Input</div>
           <label>Task Title<input name="title" required></label>
+          <label id="move-field" hidden>Move to<select name="status"></select></label>
           <div class="row">
             <label>Repository<input name="repository" placeholder="owner/repo" list="repo-names"><datalist id="repo-names"></datalist></label>
             <label class="narrow">Priority<select name="priority"></select></label>

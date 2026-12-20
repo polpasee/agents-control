@@ -13,7 +13,7 @@ node --version
 npm start
 ```
 
-Open [the local board](http://127.0.0.1:6001). Create a task and drag it through the columns. To create a sample card from another terminal while the board is running, use
+Open [the local board](http://127.0.0.1:6001). Choose **Create first task** on an empty board. Drag cards between columns or open a card, choose **Move to** and save. To create a sample card from another terminal while the board is running, use
 
 ```sh
 curl -fsS http://127.0.0.1:6001/api/tasks \
@@ -99,6 +99,11 @@ A Kanban board for tracking and evaluating coding agents. Each task moves throug
 and agents report every step they run (model, effort, tokens, time, review score) through the API.
 The board shows five columns: Todo, In Coding Progress (Explore, Plan, Implement), Verification,
 PR/Merge and Completed. A card in a merged column carries a badge with its state.
+
+Search by title, description, task ID or repository. Combine repository, priority and model filters to narrow the results. Model matches any of the three roles. Slot limits still count every active card.
+On phones the board opens as a list. Tap a status to see that group or use the layout button to switch back to columns.
+The header shows the last successful refresh. During a connection failure, existing cards stay visible and the page retries automatically.
+
 The board turns that into per-step cost, wall time, cache hit rate and a bottleneck marker.
 Each card shows its journey: a bar and a row per working state with the time spent there (from
 `statusHistory`, the open state keeps counting) and the model:effort of that state's steps.
