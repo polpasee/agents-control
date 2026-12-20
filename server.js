@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, stat, open } from 'node:fs/promises';
 import { join, normalize, extname } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { setTimeout as delay } from 'node:timers/promises';
 import { openStore, ValidationError, LimitError, STATUSES, PRIORITIES, EFFORTS, COUNT_FIELDS, FLAG_FIELDS } from './src/store.js';
 import { summarize, performance, PERFORMANCE_RANGES, SUGGESTED_MODELS, STEP_NAMES } from './src/metrics.js';
 import { createNormalizer } from './src/agentlog.js';
@@ -43,6 +44,17 @@ class HttpError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+function deleteTask(store, id, stoppedRunId) {
+  return store.transaction(() => {
+    if (store.listActiveRuns().some(r => r.taskId === id)) throw new HttpError(409, 'Stop the active agent before deleting this task.');
+    if (stoppedRunId) {
+      const latest = store.listRuns(id)[0];
+      if (latest?.id !== stoppedRunId || latest.status !== 'stopped') throw new HttpError(409, 'Run changed. Task kept.');
+    }
+    return store.delete(id);
+  });
 }
 
 function checkExpected(task, expected) {
@@ -377,8 +389,22 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
           }
           return send(res, 201, run);
         }
-        const run = sub === 'stop' ? runner.stop(id, { force: body.force === true }) : runner[sub](id);
+        const deleting = sub === 'stop' && body.deleteAfterStop === true;
+        if (deleting && !body.runId) throw new ValidationError('runId is required to stop and delete');
+        const run = sub === 'stop' ? runner.stop(id, { force: body.force === true, runId: body.runId }) : runner[sub](id);
         if (run === null) return send(res, 409, { error: 'Task has no running agent' });
+        if (sub === 'stop' && run === false) return send(res, 409, { error: 'The active run changed. Review the new run before stopping it.' });
+        if (deleting) {
+          // Sending a signal is not confirmation of exit. Wait outside the write transaction.
+          const until = Date.now() + 10000;
+          while (store.getRun(run.id)?.status !== 'stopped') {
+            if (Date.now() >= until) throw new HttpError(409, 'Stop not confirmed. Task kept.');
+            await delay(100);
+          }
+          if (!deleteTask(store, id, run.id)) return send(res, 404, { error: 'not found' });
+          usage.refresh();
+          return send(res, 204);
+        }
         if (run === false) return send(res, 409, { error: `Task's agent is already ${sub === 'pause' ? 'paused' : 'running'}` });
         return send(res, 200, run);
       }
@@ -390,7 +416,13 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
       let task;
       if (!id) {
         if (req.method === 'GET') return send(res, 200, store.list().map(withMetrics));
-        if (req.method === 'POST') return send(res, 201, withMetrics(store.create(await readJson(req))));
+        if (req.method === 'POST') {
+          const body = await readJson(req);
+          const key = req.headers['idempotency-key'];
+          const created = key === undefined ? store.create(body) : store.createOnce(body, key);
+          if (!created) throw new HttpError(409, 'This request already created a task. Check the board before creating another.');
+          return send(res, 201, withMetrics(created));
+        }
       } else if (id === 'claim' && !sub) {
         if (req.method === 'POST') {
           task = store.claim(await readJson(req));
@@ -401,11 +433,20 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         else if (req.method === 'PATCH') {
           const body = await readJson(req);
           task = store.transaction(() => {
-            if (body.expected !== undefined) checkExpected(store.get(id), body.expected);
+            const current = store.get(id);
+            checkExpected(current, body.expected);
+            if (current && body.status === 'done' && current.status !== 'done') {
+              const active = store.listActiveRuns().find(r => r.taskId === id);
+              if (body.agentId !== undefined) {
+                if (current.status !== 'pr' || active?.kind !== 'reviewer' || active.status !== 'running' || active.agentId !== body.agentId) {
+                  throw new HttpError(409, 'Only the current reviewer can report a merge.');
+                }
+              } else if (active) throw new HttpError(409, 'Stop the active agent before moving this task to Completed.');
+            }
             return store.update(id, body);
           });
         }
-        else if (req.method === 'DELETE') return store.delete(id) ? send(res, 204) : send(res, 404, { error: 'not found' });
+        else if (req.method === 'DELETE') return deleteTask(store, id) ? send(res, 204) : send(res, 404, { error: 'not found' });
       } else if (sub === 'steps') {
         if (!index && req.method === 'POST') {
           task = store.addStep(id, await readJson(req));

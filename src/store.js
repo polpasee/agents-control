@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { onHold } from '../public/board.js';
@@ -198,6 +198,7 @@ export function openStore(path) {
   // Wait up to 5 s for another connection's write lock (a runner process shares board.db) instead of failing at once.
   const db = new DatabaseSync(path, { timeout: 5000 });
   db.exec('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
+  db.exec('CREATE TABLE IF NOT EXISTS task_creates (key TEXT PRIMARY KEY, digest TEXT NOT NULL, task_id TEXT NOT NULL)');
   db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   db.exec('CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
   const selectSetting = db.prepare('SELECT value FROM settings WHERE key = ?');
@@ -406,6 +407,19 @@ export function openStore(path) {
       if (input.queueLimit !== undefined) writeSetting('queueLimit', input.queueLimit);
       promote();
       return getSettings();
+    },
+
+    // Keep the receipt after edits and soft deletion. A retry must never recreate the card.
+    createOnce(input, key) {
+      check(typeof key === 'string' && key.length > 0 && key.length <= 128, 'Invalid Idempotency-Key');
+      const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      return this.transaction(() => {
+        const prior = db.prepare('SELECT digest, task_id FROM task_creates WHERE key = ?').get(key);
+        if (prior) return prior.digest === digest ? get(prior.task_id) : null;
+        const task = this.create(input);
+        db.prepare('INSERT INTO task_creates VALUES (?, ?, ?)').run(key, digest, task.id);
+        return task;
+      });
     },
 
     create(input) {

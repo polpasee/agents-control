@@ -9,6 +9,30 @@ import { createScheduler } from '../src/scheduler.js';
 import { readConditions } from '../src/conditions.js';
 import { stubUsage } from './helpers.js';
 
+test('stop confirmation is bound to the action, task, run and four-second window', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const buttons = {};
+  const runsByTask = new Map([['a', { id: 'one', status: 'running' }], ['b', { id: 'two', status: 'paused' }]]);
+  let now = 10000;
+  const context = {
+    editingId: 'a', runsByTask, ACTIVE_RUN: ['running', 'paused'], deleteBtn: { classList: { toggle() {} } },
+    $: key => buttons[key] ??= {}, Date: { now: () => now }, setTimeout() {}, clearTimeout() {},
+  };
+  const confirm = runInNewContext(app.slice(app.indexOf('// A Stop'), app.indexOf('// ---------- The agent log')) + '\nconfirmAction', context);
+  assert.equal(confirm('stop'), false);
+  assert.match(buttons['#log-stop'].textContent, /Confirm Stop/);
+  context.editingId = 'b';
+  assert.equal(confirm('stop'), false);
+  runsByTask.set('b', { id: 'three', status: 'running' });
+  assert.equal(confirm('stop'), false);
+  now += 4001;
+  assert.equal(confirm('stop'), false);
+  assert.equal(confirm('delete'), false);
+  assert.equal(confirm('stop'), false);
+  assert.equal(confirm('stop'), true);
+  assert.equal(confirm('stop'), false);
+});
+
 test('the dialog saves before Start, stops on failed save and keeps the saved version for a retry', async () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const calls = [];

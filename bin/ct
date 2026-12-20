@@ -244,7 +244,7 @@ try {
     // The PR Review Agent merged the PR: the card is done; the board cleans up when the reviewer's run ends.
     const defects = rest[0] === undefined ? null : Number(rest[0]);
     if (defects !== null && !(Number.isInteger(defects) && defects >= 0)) fail('merged takes the number of defects you fixed (an integer >= 0)', 2);
-    const { status, body } = await call('PATCH', `/tasks/${id}`, { status: 'done', ...(defects !== null && { reviewerDefects: defects }) });
+    const { status, body } = await call('PATCH', `/tasks/${id}`, { status: 'done', agentId, ...(defects !== null && { reviewerDefects: defects }) });
     if (status !== 200) fail(`MERGED ${id.slice(0, 8)} -> ${status} ${body.error ?? ''}`);
     console.log(`MERGED ${id.slice(0, 8)} -> done; you are done, stop now`);
   } else if (cmd === 'pr') {

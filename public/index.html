@@ -351,17 +351,17 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
                 <li>prFiles?: list of paths (at most 3000) or null, the PR's changed files; decide pr's queue order (docs-only) and overlap; a claim clears it</li>
               </ul></td>
               <td><ul><li><code>201</code> Task</li><li><code>400</code> {"error":"title is required"}</li></ul></td>
-              <td>Creates a task. Its first <code>statusHistory</code> entry is the starting state.</td></tr>
+              <td>Creates a task. Its first <code>statusHistory</code> entry is the starting state. To retry safely, send the same <code>Idempotency-Key</code> header and JSON payload. A changed payload or deleted original returns 409.</td></tr>
             <tr><td class="method">GET</td><td><code>/api/tasks/{id}</code></td><td>—</td>
               <td><ul><li><code>200</code> Task</li><li><code>404</code> {"error":"not found"}</li></ul></td>
               <td>Reads one task.</td></tr>
             <tr><td class="method">PATCH</td><td><code>/api/tasks/{id}</code></td>
               <td><ul><li>Any task field from POST. Optional <code>expected</code> maps fields to their original values.</li></ul></td>
               <td><ul><li><code>200</code> Task</li><li><code>400</code> invalid field</li><li><code>404</code> {"error":"not found"}</li><li><code>409</code> the new status is full or a field no longer matches</li></ul></td>
-              <td>Edits a task or moves it. A new <code>status</code> is appended to <code>statusHistory</code>; drag and drop on the board uses the same call.</td></tr>
+              <td>Edits a task or moves it. A new <code>status</code> is appended to <code>statusHistory</code>; drag and drop on the board uses the same call. Manual completion returns 409 while an agent is running or paused.</td></tr>
             <tr><td class="method">DELETE</td><td><code>/api/tasks/{id}</code></td><td>—</td>
               <td><ul><li><code>204</code> No body</li><li><code>404</code> {"error":"not found"}</li></ul></td>
-              <td>Removes the card from the board. A scored run stays on the Performance tab.</td></tr>
+              <td>Removes the card from the board. A running or paused agent blocks deletion (409). A scored run stays on the Performance tab.</td></tr>
             <tr><td class="method">POST</td><td><code>/api/tasks/{id}/steps</code></td>
               <td><ul>
                 <li>step: integer 1–5, required</li>

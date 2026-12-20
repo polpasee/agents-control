@@ -694,9 +694,10 @@ export function createRunner(store, {
   // The process group is signalled (by pid, so an agent a previous server started is reached too); a paused one is woken to die.
   // reason is saved on the run: owner (the button: never retried), stalled or quota (the board's own stop: Drain may retry it);
   // note becomes the run's error.
-  const stop = (taskId, { force = false, reason = 'owner', note } = {}) => {
+  const stop = (taskId, { force = false, reason = 'owner', note, runId } = {}) => {
     const r = activeRunOf(taskId);
     if (!r) return null;
+    if (runId !== undefined && runId !== r.id) return false;
     patchRun(r.id, { stopReason: reason, ...(note && { stopNote: note }) });
     stopping.set(r.id, force ? 'force' : 'graceful');
     signal(r, force ? 'SIGKILL' : 'SIGTERM');

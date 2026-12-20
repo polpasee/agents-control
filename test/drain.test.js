@@ -278,6 +278,40 @@ test('drain starts todo cards up to maxParallel and says what blocks the rest; d
   stopAll();
 });
 
+test('a stale stop cannot target another run and stop with delete waits for exit', async t => {
+  const { store, runner, call, stopAll } = await board();
+  t.after(stopAll);
+  const { id } = store.create({ title: 'Sample', repository: 'org/app' });
+  const run = runner.run(id);
+  const stop = body => call('POST', `/tasks/${id}/stop`, body);
+  assert.equal((await stop({ runId: 'previous' })).status, 409);
+  assert.equal((await stop({ deleteAfterStop: true })).status, 400);
+  assert.equal(store.getRun(run.id).stopReason, undefined);
+  assert.equal((await stop({ runId: run.id, deleteAfterStop: true })).status, 204);
+  assert.equal(store.getRun(run.id).status, 'stopped');
+  assert.equal(store.get(id), null);
+});
+
+test('manual completion and deletion reject running and paused agents', async () => {
+  const { store, call } = await board();
+  const { id } = store.create({ title: 'Sample', status: 'pr' });
+  const path = `/tasks/${id}`;
+  const run = { id: 'sample-run', taskId: id, agentId: 'review', kind: 'reviewer', startedAt: new Date().toISOString() };
+  assert.equal((await call('PATCH', path, { status: 'done', agentId: run.agentId })).status, 409);
+  for (const status of ['running', 'paused']) {
+    store.saveRun({ ...run, status });
+    assert.equal((await call('PATCH', path, { status: 'done' })).status, 409);
+    assert.equal((await call('PATCH', path, { status: 'done', agentId: 'other' })).status, 409);
+    assert.equal((await call('DELETE', path)).status, 409);
+    assert.equal(store.get(id).status, 'pr');
+  }
+  store.saveRun({ ...run, status: 'running' });
+  assert.equal((await call('PATCH', path, { status: 'done', agentId: run.agentId })).status, 200);
+  assert.equal((await call('DELETE', path)).status, 409);
+  store.saveRun({ ...run, status: 'exited' });
+  assert.equal((await call('DELETE', path)).status, 204);
+});
+
 test('drain never retries a card whose last run failed or was stopped; the Run button still can', async () => {
   const { call, runner, store, stopAll } = await board();
   const { id } = (await call('POST', '/tasks', { title: 'flaky', repository: 'org/app' })).body;

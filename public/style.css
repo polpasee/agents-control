@@ -844,6 +844,8 @@ button.cr-timer { padding: 0; border: 0; background: none; font: inherit; text-a
   #task-form .btn { padding: 10px 12px; }
   #task-form .row label { min-width: 0; }
   #task-form .pane-input { padding: 14px; }
+  .pane-tabs:has(#log-stop:not([hidden])) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pane-tabs:has(#log-stop:not([hidden])) .log-status { grid-column: 1 / -1; margin: auto; }
   #task-dialog input, #task-dialog select, #task-dialog textarea { font-size: 16px; }
   #task-form .role-grid { grid-template-columns: minmax(0, 1fr) 103px; }
   #task-form select { padding-inline: 6px; }
