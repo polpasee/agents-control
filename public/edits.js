@@ -1,3 +1,12 @@
+// Compare the same units the store replaces, including an entire repository profile.
+export function settingsBaseline(source, patch, group) {
+  return Object.fromEntries(Object.entries(patch).map(([key, value]) => {
+    const old = source?.[key] ?? null;
+    const nested = group !== 'repositories' && value && typeof value === 'object' && !Array.isArray(value);
+    return [key, nested ? settingsBaseline(old, value, key) : old];
+  }));
+}
+
 // Each repository profile is replaced as a whole. Other settings accept partial maps.
 export function changes(before, after, group) {
   const patch = {};

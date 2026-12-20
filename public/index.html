@@ -38,6 +38,7 @@
       <div class="cr-timers" id="cr-timers" title="The board's timers"></div>
     </div>
     <section class="usage-wrap">
+      <button type="button" class="phone-only" id="toggle-usage" aria-expanded="false" aria-controls="usage">Token Checkup</button>
       <div class="eyebrow usage-title">Token Checkup <span id="usage-checked"></span></div>
       <div class="usage" id="usage"></div>
     </section>
@@ -114,6 +115,14 @@
         </section>
       </div>
       <div class="cr-side">
+        <section class="cr-panel" aria-labelledby="work-title">
+          <h3 id="work-title">Work by stage</h3>
+          <div id="work-sort" role="group" aria-label="Sort tasks">
+            <button type="button" data-sort="time" aria-pressed="true">Longest first</button>
+            <button type="button" data-sort="cost" aria-pressed="false">Highest cost</button>
+          </div>
+          <div id="work-list"></div>
+        </section>
         <section class="cr-panel cr-checkup" id="cr-checkup" aria-label="Check-up parameters"></section>
       </div>
     </div>
@@ -193,7 +202,7 @@
       <button type="button" class="tab" data-stab="scheduler">Scheduler</button>
       <button type="button" class="tab" data-stab="api">API</button>
     </nav>
-    <form id="settings-form" class="panel">
+    <form id="settings-form" class="panel" novalidate>
        <div class="pane" data-stab="limits">
         <div class="pane-label">Tasks at a time</div>
         <p class="hint">How many tasks each state can hold; Steps 1-3 share one limit. Leave a state blank for no limit. A full state refuses
@@ -236,7 +245,7 @@
        </div>
       
       <div class="dialog-foot">
-        <span class="error" id="settings-error"></span>
+        <span class="error" id="settings-error" role="alert"></span>
         <button type="button" class="btn" id="cancel-settings">Undo changes</button>
         <button type="submit" class="btn primary">Save</button>
       </div>
@@ -457,7 +466,18 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
     </form>
   </dialog>
 
-  <dialog id="task-dialog">
+  <dialog id="draft-dialog" aria-labelledby="draft-title" aria-describedby="draft-note">
+    <form method="dialog">
+      <div class="dialog-head"><h2 id="draft-title">Unsaved changes</h2></div>
+      <p id="draft-note"></p>
+      <div class="dialog-foot">
+        <button class="btn" value="edit" autofocus>Keep editing</button>
+        <button class="btn danger" value="discard">Discard</button>
+        <button class="btn primary" value="keep">Keep draft</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="task-dialog" aria-labelledby="dialog-title">
     <form id="task-form" method="dialog">
       <div class="dialog-head">
         <h2 id="dialog-title">New Task</h2>
@@ -465,6 +485,7 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
       </div>
       <div class="dialog-body">
         <section class="pane pane-input">
+          <span id="draft-status" role="status" hidden></span>
           <label>Task Title<input name="title" required></label>
           <label>Repository<input name="repository" placeholder="owner/repo" list="repo-names"><datalist id="repo-names"></datalist></label>
           <label>Description for Agent<textarea name="description" rows="6" placeholder="What should change? How will you know it works?"></textarea></label>
@@ -496,7 +517,7 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
         <button type="button" class="btn danger" id="delete-task">Delete</button>
         <button type="button" class="btn" id="start-task" hidden title="Save any edits, then start if claim conditions allow it">▶ Start</button>
         <button type="button" class="btn warn" id="start-override" hidden title="Save any edits, then start past QUEUE-HOLD only. Other claim blockers still apply.">Start anyway (QUEUE-HOLD only)</button>
-        <span class="error" id="form-error"></span>
+        <span class="error" id="form-error" role="alert"></span>
         <button type="button" class="btn" id="cancel-dialog">Cancel</button>
         <button type="submit" class="btn primary">Save</button>
       </div>

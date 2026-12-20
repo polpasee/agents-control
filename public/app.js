@@ -1,10 +1,10 @@
 import { createBgTracker } from './bgtasks.js';
 import { stateTimes, shortModel, advanceLate } from './journey.js';
-import { attentionTasks, controlModel, graphModel, quotaId, quotaWarnings, topologyTasks } from './control.js';
+import { attentionTasks, controlModel, graphModel, quotaId, quotaWarnings, topologyTasks, workRows } from './control.js';
 import { createTopology3D, centreShift } from './topology3d.js';
 import { SPACE, PHASE, phaseOf, progressOf, skyShadows } from './topology-theme.js';
 import { optionsHtml, keepStoredOption } from './select-options.js';
-import { changes } from './edits.js';
+import { changes, settingsBaseline } from './edits.js';
 import { BOARD_COLUMNS, cardsOfColumn, cardTitleHtml, dialogTitleHtml, dropStatus, filterTasks, isQueueHoldOnly, onHold, queueBadge, reworkBadgeHtml, withReviewerFixes } from './board.js';
 import { fmtMinutes, fmtWholeDollars, formatPrTick, prsStacks, seriesColor } from './format.js';
 
@@ -592,6 +592,11 @@ const VENDOR_ICONS = {
 
 const MODEL_LABELS = { codex: 'Codex', claude: 'Claude', 'agy-gemini': 'AGY Gemini' };
 
+$('#toggle-usage').addEventListener('click', e => {
+  const button = e.currentTarget;
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+});
+
 function renderUsage(usage) {
   const empty = !usage.cards.length;
   $('.usage-title').hidden = empty;
@@ -664,14 +669,41 @@ attentionToggle.addEventListener('click', () => {
   attentionToggle.setAttribute('aria-expanded', String(attentionToggle.getAttribute('aria-expanded') !== 'true'));
   renderAttention();
 });
-attentionList.addEventListener('click', e => {
+const workList = $('#work-list');
+for (const list of [attentionList, workList]) list.addEventListener('click', e => {
   const id = e.target.closest('[data-task]')?.dataset.task;
   const task = tasks.find(t => t.id === id);
   if (task) openDialog(task);
 });
 
+function renderWork() {
+  const sort = $('#work-sort [aria-pressed=true]').dataset.sort;
+  const rows = workRows(tasks, runsByTask, Date.now(), sort);
+  const focused = workList.contains(document.activeElement) && document.activeElement.dataset.task;
+  workList.innerHTML = rows.map(({ task, elapsed, run, cost }) => {
+    const state = task.queuedAt ? `Waiting for slot #${task.queuePosition ?? '–'}`
+      : ACTIVE_RUN.includes(run?.status) ? `${KIND_LABEL[run.kind] ?? 'Agent'} ${run.status}`
+      : run?.status === 'failed' ? 'Run failed'
+      : !meta.runnerEnabled ? 'Manual' : `Waiting for ${task.status === 'verify' ? 'verification' : task.status === 'pr' ? 'review' : 'coding'}`;
+    return `<button type="button" data-task="${esc(task.id)}">
+      <strong>${esc(task.title)}</strong><b>${fmtDur(elapsed)}</b>
+      <span>${esc(COLUMNS[task.status][1])} · ${esc(state)}</span><span>${fmtCost(cost, task.metrics.costPartial)}</span>
+    </button>`;
+  }).join('') || '<p class="cr-empty">No tasks in progress or waiting for a slot.</p>';
+  $('#work-sort').hidden = rows.length < 2;
+  if (focused) workList.querySelector(`[data-task="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+
+$('#work-sort').addEventListener('click', e => {
+  const chosen = e.target.closest('[data-sort]');
+  if (!chosen) return;
+  for (const button of $('#work-sort').children) button.setAttribute('aria-pressed', String(button === chosen));
+  renderWork();
+});
+
 function renderControl() {
   renderAttention();
+  renderWork();
   const m = controlModel(tasks, usageData, Date.now());
   // Top right in the graph's frame: 3D | 2D, and in 3D which tool calls to draw.
   const seg = (attr, value, label, on) => `<button type="button" data-${attr}="${value}" aria-pressed="${on}">${label}</button>`;
@@ -684,7 +716,7 @@ function renderControl() {
   $('#cr-3d').hidden = !three;
   $('#cr-hint').hidden = !three;
   const cards = graphModel(tasks, allRuns);
-  lastCards = { running: cards.tasks.filter((t) => t.agents.length > 0).length, total: cards.tasks.length };
+  runningAgents = cards.hub.running;
   renderFocus(cards);
   renderStats();
   dimLog();
@@ -702,15 +734,18 @@ function renderControl() {
     <div class="cr-line"><span>${crTime(e.at)}</span><b>${COLUMNS[e.from][1]} → ${COLUMNS[e.to][1]}</b><em title="${esc(e.title)}">${esc(e.title)}</em></div>`).join('')
     || '<div class="cr-empty">no moves yet</div>';
   $('#cr-queue').innerHTML = m.queue.next.map((q, i) => `
-    <div class="cr-line"><span>#${i + 1}</span><b class="pr-${esc(q.priority)}">${esc(q.priority)}</b><em title="${esc(q.title)}">${esc(q.title)}</em><span>queued</span></div>`).join('')
+    <div class="cr-line"><span>#${i + 1}</span><b class="pr-${esc(q.priority)}">${esc(q.priority)}</b><em title="${esc(q.title)}">${esc(q.title)}</em><span>todo</span></div>`).join('')
     + (m.queue.total > m.queue.next.length ? `<div class="cr-empty">+ ${m.queue.total - m.queue.next.length} more</div>` : '')
     || '<div class="cr-empty">queue is empty</div>';
   $('#cr-output').innerHTML = `
     <div class="cr-big">${fmtTokens(m.totals.tokens)}<small>tokens</small></div>
     <div class="cr-row"><span>cost</span><b>${fmtCost(m.totals.cost)}</b></div>
-    <div class="cr-row"><span>running</span><b>${m.totals.running}</b></div>
-    <div class="cr-row"><span>done</span><b>${m.totals.done}</b></div>
-    <div class="cr-row"><span>queued</span><b>${m.totals.queued}</b></div>`;
+    <div class="cr-row"><span>Running agents</span><b>${runningAgents}</b></div>
+    <div class="cr-row"><span>Paused agents</span><b>${cards.hub.agents - runningAgents}</b></div>
+    <div class="cr-row"><span>In-progress tasks</span><b>${m.totals.inProgress}</b></div>
+    <div class="cr-row"><span>Queued tasks</span><b>${m.totals.queued}</b></div>
+    <div class="cr-row"><span>Todo</span><b>${m.totals.todo}</b></div>
+    <div class="cr-row"><span>Completed</span><b>${m.totals.done}</b></div>`;
 }
 
 // The graph: the board in the centre, its cards on a ring around it, each card's active agents further out on the
@@ -854,11 +889,11 @@ let focusId = null; // the card whose branch is spotlighted (a FOCUS chip), or n
 const TOOL_WINDOW = 5 * 60 * 1000;
 const lastLogAt = new Map(); // task id -> when its newest live-log line was logged (ms), for the topology's particle speed
 let toolTimes = []; // when each tool call in the live log happened (the last 5 minutes), for the stat tiles
-let lastCards = { running: 0, total: 0 };
+let runningAgents = 0;
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const isPhone = () => window.matchMedia('(max-width: 640px)').matches;
 
-// The stat tiles: only what the board has. Cards with an agent / cards shown; tool calls in the last 5 minutes and their rhythm
+// The stat tiles: running agents, tool calls in the last 5 minutes and their rhythm
 // (12 buckets of 25 s) from the live log's own timestamps.
 function renderStats() {
   const now = Date.now();
@@ -868,7 +903,7 @@ function renderStats() {
   const peak = Math.max(1, ...buckets);
   const pts = buckets.reverse().map((c, i) => `${i * 10},${(22 - (c / peak) * 20).toFixed(1)}`).join(' ');
   $('#cr-stats').innerHTML = `
-    <div class="cr-stat"><b>${lastCards.running}<small> / ${lastCards.total}</small></b><span>running</span></div>
+    <div class="cr-stat"><b>${runningAgents}</b><span>Running agents</span></div>
     <div class="cr-stat calls"><b>${toolTimes.length}</b><span>tool calls · 5m</span></div>
     <div class="cr-stat spark"><svg viewBox="0 0 110 24" aria-hidden="true"><polyline points="${pts}"/></svg><span>activity</span></div>`;
 }
@@ -1055,7 +1090,7 @@ skyShadows(1560, 1000).forEach((shadow, i) => { $('#cr-sky').children[i].style.b
 // The 3D model, from the same cards and agents as the 2D graph, plus each running agent's tools and sub-agents.
 function topologyModel() {
   const g = graphModel(tasks, allRuns);
-  const nodes = [{ id: 'hub', kind: 'hub', label: 'Agents Control', sub: `${g.hub.tasks} cards · ${g.hub.running} running`, color: SPACE.sunRipple, size: 34 }];
+  const nodes = [{ id: 'hub', kind: 'hub', label: 'Agents Control', sub: `${g.hub.tasks} cards · ${g.hub.running} agents running`, color: SPACE.sunRipple, size: 34 }];
   // One node per tool call (Bash 14 times = 14 nodes). "Active" shows only the calls still running; "All" also the
   // finished ones (the newest the server keeps) and a node counting the older ones. A failed call is red.
   const toolNodes = (ownerId, holder, task) => {
@@ -1172,6 +1207,63 @@ $('#agent-settings').addEventListener('toggle', renderAgentSummary);
 const FORM_FIELDS =['title', 'repository', 'priority', 'description', ...ROLES.flatMap(([r]) => [`${r}Model`, `${r}Effort`])];
 const taskValues = () => Object.fromEntries((editingId ? [...FORM_FIELDS, 'status'] : FORM_FIELDS).map(f => [f, form.elements[f].value]));
 let originalTask, initialValues, createKey;
+const draftDialog = $('#draft-dialog');
+const draftKey = () => 'ct-draft-' + (editingId ?? 'new');
+const draftStatus = $('#draft-status');
+
+function clearDraft() {
+  try { sessionStorage.removeItem(draftKey()); } catch { /* Browser storage disabled. */ }
+  draftStatus.hidden = true;
+}
+
+function storeDraft() {
+  const patch = changes(initialValues, taskValues());
+  if (!Object.keys(patch).length) return clearDraft();
+  // Retain the original values of edited fields so recovery cannot overwrite a concurrent edit.
+  const expected = Object.fromEntries(Object.keys(patch).map(key => [key, originalTask[key]]));
+  try {
+    sessionStorage.setItem(draftKey(), JSON.stringify({ patch, expected, createKey }));
+    return true;
+  } catch {
+    draftStatus.hidden = false;
+    draftStatus.textContent = 'Draft storage unavailable. Keep this window open until you save.';
+    return false;
+  }
+}
+
+function restoreDraft() {
+  draftStatus.hidden = true;
+  let draft;
+  try { draft = JSON.parse(sessionStorage.getItem(draftKey())); } catch { return; }
+  if (!draft) return;
+  for (const key of Object.keys(initialValues)) {
+    if (!Object.hasOwn(draft.patch, key)) continue;
+    const field = form.elements[key];
+    if (field.tagName === 'SELECT') keepStoredOption(field, draft.patch[key], x => new Option(x, x));
+    field.value = draft.patch[key];
+    if (editingId) originalTask[key] = draft.expected[key];
+  }
+  if (!editingId) createKey = draft.createKey;
+  draftStatus.hidden = false;
+  draftStatus.textContent = 'Draft restored from this tab. Review before saving.';
+}
+
+function requestClose() {
+  if (form.inert) return;
+  clearAction();
+  renderActions();
+  const kept = storeDraft();
+  if (kept === undefined) return dialog.close();
+  draftDialog.returnValue = '';
+  draftDialog.querySelector('[value=keep]').hidden = !kept;
+  $('#draft-note').textContent = kept ? 'A draft stays in this tab until you save, discard it or close the tab.' : 'Storage unavailable. Discarding will lose your changes.';
+  draftDialog.showModal();
+}
+draftDialog.addEventListener('close', () => {
+  if (draftDialog.returnValue === 'discard') clearDraft();
+  if (['discard', 'keep'].includes(draftDialog.returnValue)) dialog.close();
+});
+form.addEventListener('input', storeDraft);
 
 function updateStartLabel() {
   $('#start-task').textContent = Object.keys(changes(initialValues, taskValues())).length ? '▶ Save & Start' : '▶ Start';
@@ -1191,6 +1283,7 @@ async function saveEdits(starting) {
   const expected = starting ? { ...originalTask, status: 'todo' }
     : Object.fromEntries(Object.keys(patch).map(key => [key, originalTask[key]]));
   await api('PATCH', `/tasks/${editingId}`, { ...patch, expected });
+  clearDraft();
   originalTask = { ...originalTask, ...patch };
   initialValues = values;
   updateStartLabel();
@@ -1211,13 +1304,14 @@ function openDialog(task) {
   }
   $('#move-field').hidden = !task;
   $('#agent-settings').open = false;
-  renderAgentSummary();
   form.elements.status.value = task?.status ?? 'todo';
   originalTask = Object.fromEntries([...FORM_FIELDS, 'status'].map(f => [f, task?.[f] ?? '']));
   initialValues = taskValues();
+  restoreDraft();
+  renderAgentSummary();
   updateStartLabel();
   deleteBtn.hidden = !task;
-  $('#start-task').hidden = !meta.runnerEnabled || task?.status !== 'todo';
+  $('#start-task').hidden = !meta.runnerEnabled || task?.status !== 'todo' || form.elements.status.value !== 'todo';
   $('#start-override').hidden = true;
   renderRunDetail(task);
   showPaneTab('detail');
@@ -1232,6 +1326,7 @@ form.addEventListener('submit', async (e) => {
   try {
     await (editingId ? saveEdits(false) : api('POST', '/tasks', taskValues(), { 'Idempotency-Key': createKey }));
     if (!editingId) resetFilters();
+    clearDraft();
     dialog.close();
     await load();
   } catch (err) {
@@ -1249,6 +1344,7 @@ deleteBtn.addEventListener('click', async () => {
   try {
     if (runId) await api('POST', `/tasks/${editingId}/stop`, { runId, deleteAfterStop: true });
     else await api('DELETE', `/tasks/${editingId}`);
+    clearDraft();
     dialog.close();
   } catch (err) {
     $('#form-error').textContent = err.message;
@@ -1261,6 +1357,7 @@ deleteBtn.addEventListener('click', async () => {
 let toastTimer;
 function showToast(message) {
   const toast = $('#toast');
+  (document.querySelector('dialog[open]') ?? document.body).append(toast);
   toast.textContent = message;
   toast.hidden = false;
   clearTimeout(toastTimer);
@@ -1404,7 +1501,7 @@ async function loadAgentSettings() {
     $('#scheduler-grid').innerHTML = Object.entries(sched.jobs).map(([name, j]) => `
       <div class="limit-row model-row">
         <label class="model-toggle"><input type="checkbox" name="job-${name}"${j.enabled ? ' checked' : ''}><span>${name === 'checkup' ? 'Check-up' : 'Drain'}</span></label>
-        <label class="inline">every <input type="number" name="every-${name}" min="10" step="1" value="${j.intervalSec}"> s</label>
+        <label class="inline">every <input type="number" name="every-${name}" min="10" max="86400" required step="1" value="${j.intervalSec}"> s</label>
         <button type="button" class="btn" data-run-job="${name}">Run now</button>
       </div>`).join('') + settingRow('Keep Mac awake while Drain is on', 'The Mac does not sleep, even with the lid closed, so Drain keeps working. Requires CT_ENABLE_KEEP_AWAKE=1 and the sudoers rule in src/awake.js.',
       `<input type="checkbox" name="keep-awake"${sched.jobs.drain.keepAwake ? ' checked' : ''}>`);
@@ -1422,7 +1519,7 @@ async function loadAgentSettings() {
         <option value="true"${claim.claimNew !== false ? ' selected' : ''}>Claim Todo cards</option>
         <option value="false"${claim.claimNew === false ? ' selected' : ''}>Finish running work only</option></select>`)}
       ${settingRow('Claims left', 'Drain claims at most this many more cards, then finishes running work only. It counts down by itself; blank = unlimited. Saving leaves it alone unless you change this field.',
-        `<input type="number" name="claim-claimBudget" min="0" step="1" placeholder="Unlimited" value="${claim.claimBudget ?? ''}" data-orig="${claim.claimBudget ?? ''}">`)}
+        `<input type="number" name="claim-claimBudget" min="0" step="1" placeholder="Unlimited" value="${claim.claimBudget ?? ''}">`)}
       ${FAMILIES_UI.map(f => settingRow(`${MODEL_LABELS[f]} agents at once`, 'Blank = no cap. Zero blocks new claims for this family.',
         `<input type="number" name="cap-${f}" min="0" step="1" placeholder="No cap" value="${claim.familyCaps?.[f] ?? ''}">`)).join('')}
       ${settingRow('Step 4 pass score (0-10)', 'The verifier\'s score a round needs to go on to the PR; below it the card goes back to Implement.',
@@ -1471,7 +1568,7 @@ function readAgentSettings() {
     maxParallel: Number(f['claim-maxParallel'].value) || 1,
     ...Object.fromEntries(CLAIM_FIELDS.slice(1).map(([k]) => [k, numOrNull(f[`claim-${k}`].value)])),
     claimNew: f['claim-claimNew'].value === 'true',
-    ...(f['claim-claimBudget'].value !== f['claim-claimBudget'].dataset.orig && { claimBudget: numOrNull(f['claim-claimBudget'].value) }),
+    claimBudget: numOrNull(f['claim-claimBudget'].value),
     familyCaps: Object.fromEntries(FAMILIES_UI.map((fam) => [fam, numOrNull(f[`cap-${fam}`].value)])),
     passScore: Number(f['claim-passScore'].value),
     maxRounds: Number(f['claim-maxRounds'].value),
@@ -1520,14 +1617,45 @@ function readSettingsForm() {
   return { limits, models, authModes, queueLimit, repositories, ...readAgentSettings() };
 }
 
+function validateSettings() {
+  const blocks = [...document.querySelectorAll('#repo-list .repo-block')];
+  const names = new Set(blocks.map(b => b.dataset.stored).filter(Boolean));
+  for (const block of blocks) {
+    const name = block.querySelector('[data-f=name]');
+    const key = name.value.trim();
+    if (!name.readOnly) {
+      name.setCustomValidity(!/^[\w.-]+\/[\w.-]+$/.test(key) ? 'Enter owner/repo.' : names.has(key) ? 'This repository is already listed.' : '');
+      names.add(key);
+    }
+    const path = block.querySelector('[data-f=path]');
+    path.setCustomValidity(path.value.trim().startsWith('/') ? '' : 'Enter an absolute checkout path.');
+    const ci = block.querySelector('[data-f=ciPath]');
+    ci.setCustomValidity(ci.value.trim() && !ci.value.trim().startsWith('/') ? 'Enter an absolute CI path.' : '');
+    const env = block.querySelector('[data-f=envFile]');
+    env.setCustomValidity(env.value.trim().startsWith('/') || env.value.trim().split('/').includes('..') ? 'Enter a relative path inside the repository.' : '');
+  }
+  const field = settingsForm.querySelector(':invalid');
+  if (!field) return true;
+  const tab = field.closest('[data-stab]').dataset.stab;
+  document.querySelector(`#setting-tabs [data-stab="${tab}"]`).click();
+  if (tab === 'repos') showRepos(blocks.indexOf(field.closest('.repo-block')));
+  $('#settings-error').textContent = field.validationMessage;
+  field.focus();
+  field.reportValidity();
+  return false;
+}
+
 settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (settingsForm.inert || !initialSettings) return;
+  $('#settings-error').textContent = '';
+  if (!validateSettings()) return;
   const patch = changes(initialSettings, readSettingsForm());
   if (!Object.keys(patch).length) return showToast('No changes');
   settingsForm.inert = true;
   try {
-    await api('PATCH', '/settings', patch);
+    const expected = settingsBaseline({ ...initialSettings, repositories: settings.repositories }, patch);
+    await api('PATCH', '/settings', { ...patch, expected });
     showToast('Settings saved');
     loadRunner();
     await fillSettings();
@@ -1540,19 +1668,20 @@ settingsForm.addEventListener('submit', async (e) => {
 $('#cancel-settings').addEventListener('click', fillSettings);
 
 for (const button of document.querySelectorAll('[data-new-task]')) button.addEventListener('click', () => openDialog(null));
-for (const link of document.querySelectorAll('[data-settings]')) link.addEventListener('click', () => {
-  $(`#setting-tabs [data-stab="${link.dataset.settings}"]`).click();
+document.addEventListener('click', e => {
+  const link = e.target.closest('[data-settings]');
+  if (link) $(`#setting-tabs [data-stab="${link.dataset.settings}"]`).click();
 });
-$('#close-dialog').addEventListener('click', () => dialog.close());
-$('#cancel-dialog').addEventListener('click', () => dialog.close());
+$('#close-dialog').addEventListener('click', requestClose);
+$('#cancel-dialog').addEventListener('click', requestClose);
 dialog.addEventListener('close', () => { clearAction(); editingId = null; stopLog(); });
-dialog.addEventListener('cancel', e => { if (form.inert) e.preventDefault(); });
+dialog.addEventListener('cancel', e => { e.preventDefault(); requestClose(); });
 // A click on the backdrop lands on the <dialog> itself, outside its box. Clicks inside bubble up with another target and are
 // ignored even if the box has since shrunk away from the pointer (switching to the shorter Log tab re-centres the dialog).
 dialog.addEventListener('click', (e) => {
   if (e.target !== dialog) return;
   const r = dialog.getBoundingClientRect();
-  if (!form.inert && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dialog.close();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) requestClose();
 });
 
 // ---------- Dialog: run detail (right) ----------
@@ -1682,6 +1811,10 @@ function renderKpis(kpis, prs) {
     : kpiTile('Cost / day · wk · mo', '<div class="kpi-value kpi-empty">—</div>', 'No priced tasks yet',
       { meta: 'Avg rate · all steps' });
 
+  if (!prs) {
+    el.innerHTML = tile2 + tile3;
+    return;
+  }
   const prsReading = prs.checkedAt === null;
   const prsErrorFull = prs.errors.length
     ? `Could not read from GitHub: ${prs.errors.map((e) => `${e.repository}: ${e.message}`).join('; ')}` : '';
@@ -1892,6 +2025,11 @@ const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,
 // One stacked bar per day from data.from to data.to, one segment per repository in data.repositories order (running totals when prsAccumulate is on, daily counts when off).
 function renderPrsChart(data) {
   const el = $('#prs-chart');
+  $('#prs-accumulate').closest('label').hidden = !data;
+  if (!data) {
+    el.innerHTML = '<p class="empty">GitHub metrics are unavailable in manual mode. See <a href="#setting" data-settings="scheduler">Scheduler settings</a> for automation setup.</p>';
+    return;
+  }
   const errors = data.errors.length
     ? `<p class="chart-note">Could not read from GitHub: ${data.errors.map((e) => `${esc(e.repository)}: ${esc(e.message)}`).join('; ')}</p>` : '';
   if (data.checkedAt === null) {
@@ -2140,7 +2278,7 @@ async function refreshView(id) {
     return;
   }
   if (currentView() === 'performance') {
-    const [perf, prs, usage] = await Promise.all([api('GET', `/performance?range=${perfRange}`), api('GET', `/prs-per-day?range=${perfRange}`), api('GET', '/usage')]);
+    const [perf, prs, usage] = await Promise.all([api('GET', `/performance?range=${perfRange}`), meta.runnerEnabled ? api('GET', `/prs-per-day?range=${perfRange}`) : null, api('GET', '/usage')]);
     if (id !== refreshId) return;
     [perfData, prsData, usageData] = [perf, prs, usage];
     renderUsage(usageData);

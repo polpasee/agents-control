@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { changes, settingsBaseline } from '../public/edits.js';
 
 const appJs = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
@@ -90,6 +91,11 @@ test('the fail-closed and drain-band rows: an unread quota, the coding limit, no
 });
 
 test('Settings saves the claims-left budget only when you change it, so a stale form never refills what Drain spent', () => {
-  assert.match(appJs, /f\['claim-claimBudget'\]\.value !== f\['claim-claimBudget'\]\.dataset\.orig && \{ claimBudget:/);
+  const original = { claimConditions: { claimBudget: 3, claimNew: true } };
+  const edited = { claimConditions: { claimBudget: 3, claimNew: false } };
+  assert.deepEqual(changes(original, edited), { claimConditions: { claimNew: false } });
+  edited.claimConditions.claimBudget = null;
+  assert.deepEqual(settingsBaseline(original, changes(original, edited)), original);
+  assert.match(appJs, /claimBudget: numOrNull\(f\['claim-claimBudget'\]\.value\)/);
   assert.match(appJs, /claimNew: f\['claim-claimNew'\]\.value === 'true'/);
 });

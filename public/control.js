@@ -95,13 +95,24 @@ export function controlModel(tasks, usage, now) {
     log,
     totals: {
       tasks: tasks.length,
-      queued: todo.length,
-      running: active.length,
+      todo: todo.length,
+      queued: active.length - nodes.length,
+      inProgress: nodes.length,
       done: tasks.filter((t) => t.status === 'done').length,
       tokens: tasks.reduce((sum, t) => sum + t.metrics.tokens.total, 0),
       cost: tasks.reduce((sum, t) => sum + (t.metrics.cost ?? 0), 0),
     },
   };
+}
+
+// Time in this visit to the stage, excluding any wait before the slot opened.
+export function workRows(tasks, latest, now, sort) {
+  return tasks.filter(t => WORK_STATES.includes(t.status)).map(task => {
+    const entry = task.statusHistory.at(-1);
+    const since = task.queuedAt || entry.queuedUntil || entry.at;
+    const run = latest.get(task.id);
+    return { task, elapsed: Math.max(0, now - Date.parse(since)), run, cost: task.metrics.cost };
+  }).sort((a, b) => (sort === 'cost' && (b.cost ?? -1) - (a.cost ?? -1)) || b.elapsed - a.elapsed);
 }
 
 // ---------- The graph: the board in the centre, its cards around it, each card's agents around the card ----------

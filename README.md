@@ -102,7 +102,12 @@ PR/Merge and Completed. A card in a merged column carries a badge with its state
 
 Search by title, description, task ID or repository. Combine repository, priority and model filters to narrow the results. Model matches any of the three roles. Slot limits still count every active card.
 On phones the board opens as a list. Tap a status to see that group or use the layout button to switch back to columns.
+Scroll the list to move the header out of view. Tap **Token Checkup** to expand or collapse quota details.
 The header shows the last successful refresh. During a connection failure, existing cards stay visible and the page retries automatically.
+
+Unsaved task changes stay in this tab's session storage. Choose **Keep draft** to resume in the same tab, or **Discard** to remove them. Reopen the same task or **New task** after a reload to recover a draft. Saving clears it.
+
+Settings checks the original values of changed fields when saving. Each repository profile is checked as a whole. If another editor changed the same settings, copy your edits and select **Undo changes** to load the latest values before retrying.
 
 Use **Advanced agent settings** to review or change the model and effort for each role. The summary shows the defaults and flags PR review fallback. Collapsing the section keeps your selections.
 
@@ -110,6 +115,7 @@ The board turns that into per-step cost, wall time, cache hit rate and a bottlen
 Each card shows its journey: a bar and a row per working state with the time spent there (from
 `statusHistory`, the open state keeps counting) and the model:effort of that state's steps.
 In **Control Room**, **Needs attention** lists questions, stalled agents, failed runs, paused work and holds above the topology. Select an entry to open its task. Quota warnings follow your scheduler thresholds.
+**Work by stage** sorts tasks by time in the current stage or slot queue, or by total recorded cost. **Output** counts running and paused agents separately from tasks in progress, queued for slots and still in Todo.
 
 The **Control Room** tab is a terminal-style view of the same data: a node per task that
 left todo (state, elapsed time, who works it, tokens, a 5-step progress strip), the workers behind
