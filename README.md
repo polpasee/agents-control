@@ -102,10 +102,12 @@ PR/Merge and Completed. A card in a merged column carries a badge with its state
 
 Search by title, description, task ID or repository. Combine repository, priority and model filters to narrow the results. Model matches any of the three roles. Slot limits still count every active card.
 On phones the board opens as a list. Tap a status to see that group or use the layout button to switch back to columns.
-Scroll the list to move the header out of view. Tap **Token Checkup** to expand or collapse quota details.
-The header shows the last successful refresh. During a connection failure, existing cards stay visible and the page retries automatically.
+Scroll the list to move the header out of view. Tap **Timers** to inspect scheduled jobs or **Token Checkup** for quota details.
+The header shows the last successful refresh. **Degraded** means the current view loaded but runner information is unavailable. Check-up stays **Unknown** until the next successful runner refresh. During a connection failure, existing cards stay visible and the page retries automatically.
 
 Unsaved task changes stay in this tab's session storage. Choose **Keep draft** to resume in the same tab, or **Discard** to remove them. Reopen the same task or **New task** after a reload to recover a draft. Saving clears it.
+
+Settings warns before leaving with unsaved changes. Preview the next Todo claim with **What would Drain start now?** using saved values. Expand **Advanced** for claim conditions and resource limits.
 
 Settings checks the original values of changed fields when saving. Each repository profile is checked as a whole. If another editor changed the same settings, copy your edits and select **Undo changes** to load the latest values before retrying.
 
@@ -130,6 +132,7 @@ In the Control Room's 3D graph, **Active** shows running tool calls and hides TO
 **All calls** includes TODO cards and the newest finished calls. The hub totals are the same in both modes.
 The **Performance** tab compares coder model:effort pairs across tasks: review score against
 the average cost of the Implement step, and charts the merged PRs per day of every repository.
+**Avg price per task** uses all steps of every priced task in range. Cost per accepted task divides that same total by the number scoring at least 8. **Best pair** shows the model and effort with the lowest cost per acceptance among pairs with at least five priced tasks and one acceptance.
 
 </details>
 
@@ -147,7 +150,12 @@ derived `metrics` object (see below).
 | `POST` | `/api/tasks` | task fields, `title` required |
 | `GET` | `/api/tasks/:id` | |
 | `PATCH` | `/api/tasks/:id` | any task fields. A new `status` is appended to `statusHistory`. Optional `expected` maps fields to their original values. A mismatch returns `409` without saving. |
-| `DELETE` | `/api/tasks/:id` | hides the card; its scored run stays in Performance |
+| `DELETE` | `/api/tasks/:id?updatedAt=…` | Send the version from the opened card to reject stale deletes. Scored runs remain in Performance. |
+| `POST` | `/api/tasks/:id/restore` | Send `{ deletedAt }` from the deletion's `X-Deleted-At` header within 15 seconds. Restores the card if space permits. Stopped agents stay stopped. |
+| `POST` | `/api/tasks/:id/run` | Retry a Todo card under the Start checks, allowing a previously failed or stopped run. |
+| `GET` | `/api/tasks/:id/review-target` | Inspect the open PR's repository, number and commit before manual review. |
+| `POST` | `/api/tasks/:id/review` | Send the confirmed `{ repository, pullRequestNumber, head }`. A changed or unavailable target returns 409. |
+| `POST` | `/api/tasks/:id/pause`, `/api/tasks/:id/resume` | Send the displayed `{ runId }`. A different run or state returns 409. |
 | `POST` | `/api/tasks/:id/steps` | a step record |
 | `PATCH` | `/api/tasks/:id/steps/:index` | step fields to change (e.g. `endedAt`, tokens, `score`) |
 | `POST` | `/api/tasks/claim` | `{ agentId, leaseSeconds? }`: books the next todo (see below) |
@@ -368,11 +376,11 @@ leaves some steps out is shown with a `+`.
   implement, verify and pr can be queued. `todo` is backlog wait, including returns to todo when a lease runs out. A card
   not yet done counts to now, a deleted one to its `deletedAt`.
 
-- **KPI row (`kpis`, `maxPerDay`, `avgPerDay`):** five tiles sit above the charts (the three trend charts below them replace the old time and review-round tiles). From `/api/performance`
+- **KPI row (`kpis`, `maxPerDay`, `avgPerDay`):** up to six tiles sit above the charts (the three trend charts below them replace the old time and review-round tiles). From `/api/performance`
   `kpis` (over priced rows `cost != null`, using `total = allStepsCost` for every step 1–5 across all agents; `cost` and
   `verifyCost` are unchanged): **Best model + effort** picks the `family / effort` pair with `n ≥ 5`
   and at least one accepted task (`score ≥ 8`) that has the lowest `$/ok` (`Σ total ÷ accepted`, ties broken on
-  higher mean score), **Avg price per task** shows that pair's `avgTotal` (`Σ total ÷ n`) and `$/ok`, and
+  higher mean score). **Best pair** shows that pair's `avgTotal` and `$/ok`. **Avg price per task** covers all priced rows in the range.
   **Cost / day · wk · mo** shows the average spend rate in whole dollars (`costPerDay = Σ total ÷ local calendar days
   from earliest priced completedAt to today inclusive`, `costPerWeek = costPerDay × 7`, `costPerMonth = costPerDay × 30`).
   From `/api/prs-per-day`: **Max merged PRs / day** (`maxPerDay: { day, count } | null`) sums counts across

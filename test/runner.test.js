@@ -141,7 +141,8 @@ if (pr !== '7') process.exit(1);
 const files = ['src/a.js', 'test/a.test.js', 'drizzle/0001_x.sql', 'package.json'];
 let headRefName = '';
 try { headRefName = readFileSync(join(dirname(process.argv[1]), 'pr-head'), 'utf8'); } catch {}
-if (cmd === 'view') console.log(JSON.stringify({ additions: 30, deletions: 2, changedFiles: 4, files: files.map((path) => ({ path })), state: 'MERGED', headRefName }));
+if (cmd === 'view' && process.argv.includes('number,state,isDraft,headRefOid')) console.log(JSON.stringify({ number: 7, state: 'OPEN', isDraft: false, headRefOid: 'a'.repeat(40) }));
+else if (cmd === 'view') console.log(JSON.stringify({ additions: 30, deletions: 2, changedFiles: 4, files: files.map((path) => ({ path })), state: 'MERGED', headRefName }));
 else console.log(['diff --git a/package.json b/package.json', '--- a/package.json', '+++ b/package.json', '-    "kleur": "^4.1.0",', '+    "kleur": "^4.1.5",', '+    "left-pad": "^1.3.0",'].join('\\n'));
 `;
 
@@ -670,16 +671,18 @@ test('GET /api/runner reports the probed load and the current claim limit', asyn
 test('pause freezes the agent and resume wakes it; both answer 409 when there is nothing to do', async () => {
   const task = await card('sleep pause');
   const { body: run } = await call('POST', `/tasks/${task.id}/run`);
-  const paused = await call('POST', `/tasks/${task.id}/pause`, {});
+  const paused = await call('POST', `/tasks/${task.id}/pause`, { runId: run.id });
   assert.equal(paused.status, 200);
   assert.equal(paused.body.status, 'paused');
-  assert.equal((await call('POST', `/tasks/${task.id}/pause`, {})).status, 409);
-  const resumed = await call('POST', `/tasks/${task.id}/resume`, {});
+  assert.equal((await call('POST', `/tasks/${task.id}/pause`, { runId: run.id })).status, 409);
+  assert.equal((await call('POST', `/tasks/${task.id}/resume`, { runId: 'previous' })).status, 409);
+  assert.equal(await runStatus(run.id), 'paused');
+  const resumed = await call('POST', `/tasks/${task.id}/resume`, { runId: run.id });
   assert.equal(resumed.body.status, 'running');
-  await call('POST', `/tasks/${task.id}/pause`, {});
+  await call('POST', `/tasks/${task.id}/pause`, { runId: run.id });
   await call('POST', `/tasks/${task.id}/stop`, {}); // a paused agent can still be stopped
   await waitFor(async () => (await runStatus(run.id)) === 'stopped', 'stop of a paused agent');
-  assert.equal((await call('POST', `/tasks/${task.id}/resume`, {})).status, 409);
+  assert.equal((await call('POST', `/tasks/${task.id}/resume`, { runId: run.id })).status, 409);
 });
 
 test('Step 5: review starts the PR Review Agent; its merge moves the card to done and cleans up', async () => {
@@ -693,7 +696,7 @@ test('Step 5: review starts the PR Review Agent; its merge moves the card to don
   const { body: ver } = await call('POST', `/tasks/${task.id}/verify`, {});
   await waitFor(async () => (await runStatus(ver.id)) === 'exited', 'verifier');
   assert.equal((await call('POST', '/tasks/nope/review', {})).status, 404);
-  const { status, body: rev } = await call('POST', `/tasks/${task.id}/review`, {});
+  const { status, body: rev } = await call('POST', `/tasks/${task.id}/review`, { repository: REPO, pullRequestNumber: 7, head: 'a'.repeat(40) });
   assert.equal(status, 201);
   assert.equal(rev.kind, 'reviewer');
   assert.equal(rev.model, 'claude-opus-5-5'); // an empty prModel is Opus
@@ -717,7 +720,7 @@ test('Step 5: review starts the PR Review Agent; its merge moves the card to don
   assert.equal((await call('POST', `/tasks/${(await card('not done')).id}/cleanup`, {})).status, 409);
   assert.ok(Array.isArray(runner.sweep()), "the check-up's sweep runs against the store's cards and active runs");
   store.updateSettings({ repositories: { [REPO]: { path: repo, gates: { quick: 'npm test' } } } });
-  assert.equal((await call('POST', `/tasks/${task.id}/review`, {})).status, 409); // done: nothing to review
+  assert.equal((await call('POST', `/tasks/${task.id}/review`, { repository: REPO, pullRequestNumber: 7, head: 'a'.repeat(40) })).status, 409); // done: nothing to review
 });
 
 test('GET /api/runs/:id/log streams the log as Server-Sent Events and ends with the run status', async () => {
@@ -1104,7 +1107,7 @@ test('Step 5: reviewer ct rework sends pr -> implement with findings, Coder roun
   await waitFor(async () => (await runStatus(v1.id)) === 'exited', 'verifier round 1');
   assert.equal((await call('GET', `/tasks/${task.id}`)).body.pullRequestNumber, 7);
 
-  const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, {});
+  const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, { repository: REPO, pullRequestNumber: 7, head: 'a'.repeat(40) });
   assert.equal(r1.round, 1);
   await waitFor(async () => (await runStatus(r1.id)) !== 'running', 'reviewer round 1');
   const r1Ended = (await call('GET', `/runs/${r1.id}`)).body;
@@ -1138,7 +1141,7 @@ test('Step 5: reviewer ct rework sends pr -> implement with findings, Coder roun
   assert.equal(afterV2.status, 'pr');
   assert.equal(afterV2.pullRequestNumber, 7);
 
-  const { body: r2 } = await call('POST', `/tasks/${task.id}/review`, {});
+  const { body: r2 } = await call('POST', `/tasks/${task.id}/review`, { repository: REPO, pullRequestNumber: 7, head: 'a'.repeat(40) });
   assert.equal(r2.round, 2);
   await waitFor(async () => (await runStatus(r2.id)) === 'exited', 'reviewer round 2');
   assert.equal((await call('GET', `/tasks/${task.id}`)).body.status, 'done');
@@ -1153,7 +1156,7 @@ test('Step 5: reviewer ct rework at maxRounds moves the card to HOLD instead of 
     await waitFor(async () => (await runStatus(c1.id)) === 'exited', 'coder');
     const { body: v1 } = await call('POST', `/tasks/${task.id}/verify`, {});
     await waitFor(async () => (await runStatus(v1.id)) === 'exited', 'verifier');
-    const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, {});
+    const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, { repository: REPO, pullRequestNumber: 7, head: 'a'.repeat(40) });
     await waitFor(async () => (await runStatus(r1.id)) !== 'running', 'reviewer');
     const ended = (await call('GET', `/runs/${r1.id}`)).body;
     assert.equal(ended.status, 'exited');
@@ -1178,7 +1181,7 @@ test('Step 5: reviewer ct needs-input puts the card on HOLD and exits cleanly; P
   await waitFor(async () => (await runStatus(c1.id)) === 'exited', 'coder');
   const { body: v1 } = await call('POST', `/tasks/${task.id}/verify`, {});
   await waitFor(async () => (await runStatus(v1.id)) === 'exited', 'verifier');
-  const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, {});
+  const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, { repository: REPO, pullRequestNumber: 7, head: 'a'.repeat(40) });
   await waitFor(async () => (await runStatus(r1.id)) !== 'running', 'reviewer');
   const ended = (await call('GET', `/runs/${r1.id}`)).body;
   assert.deepEqual([ended.status, ended.error, ended.outcome], ['exited', null, 'needs-input']);
@@ -1199,7 +1202,7 @@ test('a reviewer HOLD, once answered, resumes at Step 5 on the same PR instead o
   await waitFor(async () => (await runStatus(c1.id)) === 'exited', 'coder');
   const { body: v1 } = await call('POST', `/tasks/${task.id}/verify`, {});
   await waitFor(async () => (await runStatus(v1.id)) === 'exited', 'verifier');
-  const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, {});
+  const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, { repository: REPO, pullRequestNumber: 7, head: 'a'.repeat(40) });
   await waitFor(async () => (await runStatus(r1.id)) !== 'running', 'reviewer');
   const held = (await call('GET', `/tasks/${task.id}`)).body;
   assert.deepEqual([held.status, held.heldFrom], ['todo', 'pr']);
@@ -1219,10 +1222,12 @@ test('an answered reviewer HOLD whose pr state is full is claimed queued in pr, 
   await waitFor(async () => (await runStatus(c1.id)) === 'exited', 'coder');
   const { body: v1 } = await call('POST', `/tasks/${task.id}/verify`, {});
   await waitFor(async () => (await runStatus(v1.id)) === 'exited', 'verifier');
-  const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, {});
+  const { body: r1 } = await call('POST', `/tasks/${task.id}/review`, { repository: REPO, pullRequestNumber: 7, head: 'a'.repeat(40) });
   await waitFor(async () => (await runStatus(r1.id)) !== 'running', 'reviewer');
   assert.equal((await call('GET', `/tasks/${task.id}`)).body.heldFrom, 'pr');
 
+  // Drain must not start unrelated Todo fixtures from earlier tests.
+  for (const t of store.list()) if (t.status === 'todo' && t.id !== task.id) await call('DELETE', `/tasks/${t.id}`);
   const { maxParallel } = (await call('GET', '/claim-conditions')).body;
   await call('PATCH', '/settings', { limits: { pr: 1 } });
   await call('PATCH', '/claim-conditions', { maxParallel: 50 }); // agents left by earlier tests must not block Drain here

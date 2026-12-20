@@ -84,6 +84,7 @@ test('the dialog saves before Start, stops on failed save and keeps the saved ve
     api: async (method, path, body) => {
       calls.push([method, path, structuredClone(body)]);
       if (calls.length === 1 || method === 'POST') throw new Error('Blocked');
+      return { ...edited, updatedAt: 'v2' };
     },
   };
   const start = runInNewContext(

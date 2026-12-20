@@ -34,6 +34,7 @@
   </header>
 
   <div class="toolbar">
+    <button type="button" class="phone-only" id="toggle-timers" aria-controls="cr-timers" aria-expanded="false" hidden>Timers</button>
     <div class="toolbar-left">
       <div class="cr-timers" id="cr-timers" title="The board's timers"></div>
     </div>
@@ -196,6 +197,7 @@
 
 
   <main id="view-setting" class="perf setting" hidden>
+    <div id="settings-dirty" role="status" hidden>Unsaved changes</div>
     <nav class="tabs setting-tabs" id="setting-tabs" aria-label="Settings sections">
       <button type="button" class="tab" data-stab="limits" aria-current="page">Limits &amp; Models</button>
       <button type="button" class="tab" data-stab="repos">Repositories</button>
@@ -204,6 +206,7 @@
     </nav>
     <form id="settings-form" class="panel" novalidate>
        <div class="pane" data-stab="limits">
+        <p class="hint">For manual tracking, keep the defaults. To automate work, add a trusted checkout in Repositories, then preview the next task in Scheduler before enabling Drain.</p>
         <div class="pane-label">Tasks at a time</div>
         <p class="hint">How many tasks each state can hold; Steps 1-3 share one limit. Leave a state blank for no limit. A full state refuses
           new tasks, from agents and from dragging alike; tasks already in it stay.</p>
@@ -226,14 +229,17 @@
         <p class="hint">The board's own timers. Check-up heartbeats running agents, ends runs whose process is gone and flags stalled agents and stale PRs. Drain starts PR reviews and
           claims Todo cards under the claim conditions below. A job switched off stays off after a restart.</p>
         <div id="scheduler-grid"></div>
+        <p class="hint">Preview uses saved settings. It checks the next Todo task without starting an agent.</p>
+        <button type="button" class="btn" id="dry-run">What would Drain start now?</button>
+        <pre class="dry-run" id="dry-run-result" role="status" hidden></pre>
+        <details class="advanced"><summary>Advanced · Claim conditions and resource limits</summary>
         <div class="pane-label">Claim conditions (Drain)</div>
         <p class="hint">HOLD / needs-input cards and cards whose repository has no profile are never claimed. Leave a number blank to switch that check off.</p>
         <div id="claim-grid"></div>
-        <button type="button" class="btn" id="dry-run">What would Drain start now?</button>
-        <pre class="dry-run" id="dry-run-result" hidden></pre>
         <div class="pane-label">Resource limits</div>
         <p class="hint">Applied to each agent the board starts from now on, and to the tests and builds it runs. Leave a field blank to switch that limit off.</p>
         <div id="resource-grid"></div>
+        </details>
         </div>
         <div class="pane-label">Phone access</div>
         <p class="hint" id="phone-hint">Available on the server machine when HTTPS phone access is configured. See README for setup.</p>
@@ -275,7 +281,7 @@
             <tr><td><code>explore</code></td><td>Step 1 · Explore · In Coding Progress</td><td>The agent reads the code and gathers context.</td></tr>
             <tr><td><code>plan</code></td><td>Step 2 · Plan · In Coding Progress</td><td>The agent writes the plan.</td></tr>
             <tr><td><code>implement</code></td><td>Step 3 · Implement · In Coding Progress</td><td>Coding agents make the change. Rework after a failed review comes back here as round 2, 3, …</td></tr>
-            <tr><td><code>verify</code></td><td>Step 4 · Verification</td><td>A reviewer checks the work and reports a 0–10 score for the round. Performance uses the lowest round score.</td></tr>
+            <tr><td><code>verify</code></td><td>Step 4 · Verification</td><td>A reviewer checks the work and reports a 0–10 score for the round. Performance uses the first scored round.</td></tr>
             <tr><td><code>pr</code></td><td>Step 5 · PR / Merge</td><td>The PR is open or being merged.</td></tr>
             <tr><td><code>done</code></td><td>Completed</td><td>Finished. Its time is the completed time on the Performance tab.</td></tr>
           </tbody>
@@ -425,7 +431,7 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
             <tr><td class="method">GET</td><td><code>/api/performance</code></td>
               <td><ul><li><code>range?</code>: <code>"today"</code> | <code>"week"</code> | <code>"month"</code> | <code>"all"</code> (default <code>"all"</code>)</li></ul></td>
               <td><ul><li><code>200</code> { rows, series, kpis, trends }</li><li><code>400</code> {"error":"range must be one of today, week, month, all"}</li></ul></td>
-              <td>Every task with at least one scored review round, deleted cards included; a task's score is its lowest round score, shown with <code>reviewerDefects</code> when reported. Optional query param <code>range</code> filters <code>rows</code> (and the derived <code>series</code>, <code>kpis</code> and <code>trends</code>) by each row's <code>completedAt</code> in server local calendar days: <code>today</code> (today's local day), <code>week</code> (last 7 local days, today included), <code>month</code> (last 30 local days, today included), <code>quarter</code> (last 90 local days, today included), or <code>all</code> (default, unfiltered); any other value returns <code>400</code>. <code>rows</code> feed the PR table, newest first. Each row includes <code>verifierFamily</code>, <code>verifierSeries</code>, and <code>verifierEffort</code> from the first agent in the latest Step 4 group. Missing model or effort falls back to the corresponding card verification setting, then to <code>claude-opus-5-5</code> or <code>medium</code>. All three fields are <code>null</code> when the card has no Step 4 record. <code>series</code> holds one point per coder family + effort (mean Implement cost, mean score, count); <code>kpis</code> holds <code>{ best, costPerDay, costPerWeek, costPerMonth }</code> over priced rows (<code>cost != null</code>) using <code>allStepsCost</code> (every step 1–5 across all agents; <code>cost</code> and <code>verifyCost</code> are unchanged): <code>best</code> (<code>{ family, effort, n, mean, avgTotal, perOk }</code> or null) picks the lowest <code>$/ok</code> (<code>Σ total ÷ accepted</code>, <code>score ≥ 8</code>) among pairs with <code>n ≥ 5</code> and at least 1 accepted task (ties → higher mean score), and the spend rates divide total priced spend by local calendar days from the earliest <code>completedAt</code> to today inclusive (<code>× 7</code> week, <code>× 30</code> month; shown in whole dollars on the tile). <code>trends</code> is an ascending array with one entry per local <code>completedAt</code> day that has a done row (<code>done: true</code>) in range: <code>{ day, n, rounds, steps13, step4, step5, queue, todo, total }</code>, each the mean over that day's <code>n</code> done cards; times are minutes: <code>steps13</code> = explore + plan + implement, <code>step4</code> = verify, <code>step5</code> = pr, <code>queue</code> = implementQueued + verifyQueued + prQueued, <code>todo</code> = todo, <code>total</code> = every <code>stateMinutes</code> value; <code>rounds</code> skips rows with <code>rounds == 0</code> (no transcript; <code>null</code> when none).</td></tr>
+              <td>Every task with at least one scored review round, deleted cards included; a task's score is the score from its first scored round, shown with <code>reviewerDefects</code> when reported. Optional query param <code>range</code> filters <code>rows</code> (and the derived <code>series</code>, <code>kpis</code> and <code>trends</code>) by each row's <code>completedAt</code> in server local calendar days: <code>today</code> (today's local day), <code>week</code> (last 7 local days, today included), <code>month</code> (last 30 local days, today included), <code>quarter</code> (last 90 local days, today included), or <code>all</code> (default, unfiltered); any other value returns <code>400</code>. <code>rows</code> feed the PR table, newest first. Each row includes <code>verifierFamily</code>, <code>verifierSeries</code>, and <code>verifierEffort</code> from the first agent in the latest Step 4 group. Missing model or effort falls back to the corresponding card verification setting, then to <code>claude-opus-5-5</code> or <code>medium</code>. All three fields are <code>null</code> when the card has no Step 4 record. <code>series</code> holds one point per coder family + effort (mean Implement cost, mean score, count); <code>kpis</code> holds <code>{ best, costPerDay, costPerWeek, costPerMonth }</code> over priced rows (<code>cost != null</code>) using <code>allStepsCost</code> (every step 1–5 across all agents; <code>cost</code> and <code>verifyCost</code> are unchanged): <code>best</code> (<code>{ family, effort, n, mean, avgTotal, perOk }</code> or null) picks the lowest <code>$/ok</code> (<code>Σ total ÷ accepted</code>, <code>score ≥ 8</code>) among pairs with <code>n ≥ 5</code> and at least 1 accepted task (ties → higher mean score), and the spend rates divide total priced spend by local calendar days from the earliest <code>completedAt</code> to today inclusive (<code>× 7</code> week, <code>× 30</code> month; shown in whole dollars on the tile). <code>trends</code> is an ascending array with one entry per local <code>completedAt</code> day that has a done row (<code>done: true</code>) in range: <code>{ day, n, rounds, steps13, step4, step5, queue, todo, total }</code>, each the mean over that day's <code>n</code> done cards; times are minutes: <code>steps13</code> = explore + plan + implement, <code>step4</code> = verify, <code>step5</code> = pr, <code>queue</code> = implementQueued + verifyQueued + prQueued, <code>todo</code> = todo, <code>total</code> = every <code>stateMinutes</code> value; <code>rounds</code> skips rows with <code>rounds == 0</code> (no transcript; <code>null</code> when none).</td></tr>
             <tr><td class="method">GET</td><td><code>/api/prs-per-day</code></td>
               <td><ul><li><code>range?</code>: <code>"today"</code> | <code>"week"</code> | <code>"month"</code> | <code>"all"</code> (default <code>"all"</code>)</li></ul></td>
               <td><ul><li><code>200</code> { checkedAt, from, to, repositories, days, maxPerDay, avgPerDay, errors }</li><li><code>400</code> {"error":"range must be one of today, week, month, all"}</li></ul></td>
@@ -453,6 +459,23 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
     </section>
     </div>
   </main>
+
+  <div id="undo-delete" hidden>
+    <span role="status">Task deleted</span>
+    <button class="btn" id="restore-task" type="button">Undo delete</button>
+  </div>
+  <dialog id="review-dialog" aria-labelledby="review-title" aria-describedby="review-target review-note">
+    <div class="dialog-head"><h2 id="review-title">Review &amp; merge</h2></div>
+    <div class="pane">
+      <strong id="review-target" role="status"></strong>
+      <p class="hint" id="review-note">The reviewer can push fixes and merge after checks pass. Confirm the repository, PR and starting commit.</p>
+    </div>
+    <div class="dialog-foot">
+      <span id="review-error" class="error" role="alert"></span>
+      <button type="button" class="btn" id="review-cancel" autofocus>Cancel</button>
+      <button type="button" class="btn primary" id="review-confirm" disabled>Start review</button>
+    </div>
+  </dialog>
 
   <dialog id="drain-dialog" aria-labelledby="drain-title" aria-describedby="drain-description">
     <form id="drain-form" method="dialog">

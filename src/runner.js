@@ -8,7 +8,7 @@ import { readConditions, evaluateClaim, familyOf, usedPercent, quotaState, readB
 import { DEFAULT_VERIFY, modelId } from './metrics.js';
 import { coderForRound } from './coder-ladder.js';
 import { createNormalizer } from './agentlog.js';
-import { prSize } from './prsize.js';
+import { prHead, prSize } from './prsize.js';
 import { prDiff, reviewerWarnings } from './warnings.js';
 import { worktreeOf, setupWorktree, cleanupMerged, cleanupNoPr, cleanupError, sweepWorktrees } from './worktrees.js';
 import { startOf, groupBusyNow, reused, stallVerdict, retryable, stalledStop, mayRetry, quotaRefusal, prStale, mainRedAfter } from './recovery.js';
@@ -133,7 +133,7 @@ export function createRunner(store, {
   diskClean, diskCleanCooldownMs = DISK_CLEAN_COOLDOWN_MS,
 } = {}) {
   // startOf: when a pid's process started (pid reuse); groupBusy: does an agent have a live process of its own (stall check).
-  const probes = { ...defaultProbes(runsDir), startOf, groupBusy: groupBusyNow, prDiff, heavyLockAlert, ...given };
+  const probes = { ...defaultProbes(runsDir), startOf, groupBusy: groupBusyNow, prDiff, prHead, heavyLockAlert, ...given };
   mkdirSync(runsDir, { recursive: true });
   const urlOf = () => (typeof boardUrl === 'function' ? boardUrl() : boardUrl);
   const children = new Map(); // runId -> ChildProcess, for runs this server started
@@ -653,10 +653,23 @@ export function createRunner(store, {
   };
 
   // Step 5. null: no such task; false: not reviewable (not an active pr card with a PR number, or an agent is already on it).
-  const review = (taskId) => {
+  const reviewTarget = (taskId) => {
     const task = store.get(taskId);
     if (!task) return null;
     if (task.status !== 'pr' || task.queuedAt || !task.pullRequestNumber || activeRunOf(taskId)) return false;
+    profileOf(task);
+    const { repository, pullRequestNumber } = task;
+    const head = probes.prHead(repository, pullRequestNumber);
+    return head ? { repository, pullRequestNumber, head } : false;
+  };
+
+  // Manual review must match the preview. Drain also pins the current open head.
+  const review = (taskId, expected) => {
+    const target = reviewTarget(taskId);
+    if (!target) return target;
+    const { repository, pullRequestNumber, head } = target;
+    if (expected !== undefined && (expected?.repository !== repository || expected.pullRequestNumber !== pullRequestNumber || expected.head !== head)) return false;
+    const task = store.get(taskId);
     const profile = profileOf(task);
     const { model, effort, note } = reviewerPlan(task);
     const round = latestRun(taskId, 'verifier')?.round ?? latestRun(taskId, 'coder')?.round ?? 1;
@@ -667,7 +680,7 @@ export function createRunner(store, {
     const started = spawnAgent({
       task, kind: 'reviewer', agentId: `reviewer:${randomUUID().slice(0, 8)}`, profile, round,
       worktree: ensureWorktree(profile.path, task.id, profile), model, effort,
-      values: { pr: String(task.pullRequestNumber), warnings: warnings.length ? warnings.join('\n') : 'none' },
+      values: { pr: String(task.pullRequestNumber), head, warnings: warnings.length ? warnings.join('\n') : 'none' },
     });
     return note ? patchRun(started.id, { note }) : started;
   };
@@ -708,10 +721,10 @@ export function createRunner(store, {
 
   // Pause freezes the agent's process group (SIGSTOP); its claim is still heartbeated, so the card keeps its place.
   // null: no active run; false: already in that state.
-  const setPaused = (taskId, paused) => {
+  const setPaused = (taskId, paused, runId) => {
     const r = activeRunOf(taskId);
     if (!r) return null;
-    if ((r.status === 'paused') === paused) return false;
+    if (r.id !== runId || (r.status === 'paused') === paused) return false;
     signal(r, paused ? 'SIGSTOP' : 'SIGCONT');
     return patchRun(r.id, { status: paused ? 'paused' : 'running', pausedAt: paused ? nowIso() : null, ...(!paused && { resumedAt: nowIso() }) });
   };
@@ -906,10 +919,10 @@ export function createRunner(store, {
 
   // What Drain would start now and why not the others; no side effects (POST /api/claim/dry-run). drain: false = the card
   // dialog's Start button, which skips the Drain-only blockers (NO-NEW-CLAIMS, CLAIM-BUDGET); overrideHold skips QUEUE-HOLD only.
-  const evaluate = (tasks = store.list(), { drain = true, overrideHold = false } = {}) => evaluateClaim({
+  const evaluate = (tasks = store.list(), { drain = true, overrideHold = false, retry = false } = {}) => evaluateClaim({
     tasks, repositories: store.getSettings().repositories, conditions: readConditions(store),
     activeRuns: activeRuns(), usage: usage.get(), load: probes.load(), freeDiskGb: probes.freeDiskGb(), supported: SUPPORTED,
-    limits: store.getSettings().limits, queueLimit: store.getSettings().queueLimit, authKeyMissing, drain, overrideHold,
+    limits: store.getSettings().limits, queueLimit: store.getSettings().queueLimit, authKeyMissing, drain, overrideHold, retry,
     lastRunOf: (id) => store.listRuns(id).find((r) => (r.kind ?? 'coder') === 'coder') ?? null, mainRed: mainRedMap(),
   });
 
@@ -921,13 +934,13 @@ export function createRunner(store, {
   // that keeps failing is not run every tick; the wait resets once every reading is fresh.
   let quotaAsked = 0;
   let quotaBackoff = 30_000;
-  const refreshIfStale = (tasks = store.list()) => {
+  const refreshIfStale = (tasks = store.list(), retry = false) => {
     const cards = usage.get()?.cards ?? [];
     const waiting = tasks.some((t) => {
       const last = t.status !== 'todo' && t.status !== 'done' && !activeRunOf(t.id) && latestRun(t.id);
       return last && readBeforeStop(cards.find((u) => u.id === last.family), last);
     });
-    const wanted = waiting || evaluate(tasks).skipped.some((s) => (s.reason === 'QUOTA-UNKNOWN' || s.reason === 'QUOTA-STALE') && s.listed !== false);
+    const wanted = waiting || evaluate(tasks, { retry }).skipped.some((s) => (s.reason === 'QUOTA-UNKNOWN' || s.reason === 'QUOTA-STALE') && s.listed !== false);
     if (!wanted) {
       quotaBackoff = 30_000;
       return null;
@@ -996,11 +1009,17 @@ export function createRunner(store, {
   // "no new claims" mode and claim budget: pressing Start is the owner's own choice. With overrideHold: true, the owner
   // approves starting this one card past QUEUE-HOLD only; every other blocker and per-card check still applies.
   // null: no such card; { run }: started; { blockers, skipped }: why Drain would not start it now.
-  const start = (taskId, { overrideHold = false } = {}) => {
+  const start = (taskId, { overrideHold = false, retry = false } = {}) => {
     const task = store.get(taskId);
     if (!task) return null;
     if (task.status !== 'todo') return { blockers: [], skipped: [{ id: taskId, reason: 'NOT-TODO', status: task.status }] };
-    const ev = evaluate(store.list().filter((t) => t.status !== 'todo' || t.id === taskId), { drain: false, overrideHold });
+    const ev = evaluate(store.list().filter((t) => t.status !== 'todo' || t.id === taskId), { drain: false, overrideHold, retry });
+    if (retry) {
+      const reason = ev.skipped.find(s => s.id === taskId);
+      if (reason?.reason === 'NO-REPO-PROFILE') profileOf(task);
+      if (reason?.reason === 'UNSUPPORTED-MODEL') throw new ValidationError(`${task.codingModel}: the Runner starts ${SUPPORTED.join(', ')} models only`);
+      if (reason?.reason === 'AUTHMODE-NOENV') throw new ValidationError(`AUTHMODE-NOENV ${reason.family}: api-key mode needs ${reason.env} set where the board runs (not set)`);
+    }
     if (ev.candidate?.id !== taskId) return { blockers: ev.blockers, skipped: ev.skipped };
     return { run: run(taskId) };
   };
@@ -1008,8 +1027,9 @@ export function createRunner(store, {
   return {
     run, start, verify, verdict, finding, rework, review, cleanup, sweep, stop, tick, drain, evaluate, refreshIfStale, onAdvance, onCompleteNoPr, advanceGate, reportMainRed, clearMainRed, mainRed: mainRedState,
     cleanDisk: diskClean && (() => maybeCleanDisk(Date.now(), { force: true })),
-    pause: (taskId) => setPaused(taskId, true),
-    resume: (taskId) => setPaused(taskId, false),
+    reviewTarget,
+    pause: (taskId, runId) => setPaused(taskId, true, runId),
+    resume: (taskId, runId) => setPaused(taskId, false, runId),
     status: () => ({
       enabled: true,
       running: activeRuns().filter((r) => r.status === 'running').length,

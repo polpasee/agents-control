@@ -149,7 +149,7 @@ test('runner.review writes Warnings header into the PR Review Agent brief', asyn
     const runner = createRunner(store, {
       claudeBin: fakeClaude,
       runsDir,
-      probes: { prDiff: () => 'diff --git a/drizzle/0001.sql b/drizzle/0001.sql\n+++ b/drizzle/0001.sql\n+SELECT 1;\n' },
+      probes: { prHead: () => 'a'.repeat(40), prDiff: () => 'diff --git a/drizzle/0001.sql b/drizzle/0001.sql\n+++ b/drizzle/0001.sql\n+SELECT 1;\n' },
     });
     const run = runner.review(t.id);
     const brief = readFileSync(run.briefPath, 'utf8');

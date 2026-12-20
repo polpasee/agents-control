@@ -14,7 +14,7 @@ Keep private task details out of PRs. Where the repository uses `.privacy-hooks`
 with `node scripts/privacy.mjs pr edit {{pr}}` (title on line one, full body below) or `node scripts/privacy.mjs pr comment {{pr}}` (comment only) on stdin.
 In those repositories, rerun `{{ct}} ci {{pr}}` after any PR edit to check the current title and body before merging. Stop if any privacy check fails.
 
-1. Read the PR: `gh pr view {{pr}}` and `gh pr diff {{pr}}`, against the task above.
+1. Confirm that `gh pr view {{pr}} --repo {{repository}} --json headRefOid -q .headRefOid` and `git rev-parse HEAD` both equal `{{head}}` before reviewing. Stop and report any mismatch. Read the PR: `gh pr view {{pr}}` and `gh pr diff {{pr}}`, against the task above.
 2. Review it for correctness, tests that prove the change, and the repository's AGENTS.md / CLAUDE.md rules.
    - **Review mode (full vs economical):** Step 4 already reviewed the code; default scope is the diff after the Verifier-approved SHA (`git diff <sha>..HEAD`) plus whatever main/rebase pulled in under the PR's files (read more when `Warnings` lists `SQL-CHANGE` or `NO-RELOOP`). **full** mode (default): give that scope to ONE `pr-review-toolkit:code-reviewer` subagent (never parallel `review-pr all`). **economical** mode (only for a Critical card or when Claude quota >80%): read that scope yourself, no review subagent. In BOTH modes, Step 5's gates (`fast`, `full`, `build`/`e2e`) still run, and every touched SQL, migration (`drizzle/`), permission-check, or transaction file is read in full.
 3. Fix every in-scope defect you find yourself in this worktree, commit and push to the PR's branch. Count them. After pushing any fix and before merging, update the PR body with `gh pr edit {{pr}}` to include the final head SHA and a `Reviewer fixes` summary.
@@ -32,7 +32,7 @@ In those repositories, rerun `{{ct}} ci {{pr}}` after any PR edit to check the c
    - `{{ct}} ci {{pr}}`: `CI GREEN` merges. `CI BILLING` (GitHub Actions jobs never started) merges only on its `LOCAL-GATES ok` line
      (the board's fast + full + build|e2e passed on the PR head); say in a PR comment that CI was skipped for billing. `CI PENDING`: wait and
      run it again. `CI RED` / `CI UNKNOWN` / `LOCAL-GATES MISSING`: do not merge until fixed.
-5. Merge: `gh pr merge {{pr}} --squash` (no `--delete-branch`: the board deletes the remote branch). Then run `{{ct}} merged <number of defects you fixed>`:
+5. Confirm the card still points to {{repository}} PR #{{pr}}. Only merge the final local commit that passed the gates and CI, including any fixes and rebase from this review. Use `gh pr merge {{pr}} --repo {{repository}} --squash --match-head-commit "$(git rev-parse HEAD)"`. Stop on any mismatch or failure. Only after success run `{{ct}} merged <number of defects you fixed>`:
    it moves the card to done; the board then checks the PR is MERGED, removes this worktree and the local and remote branch, and runs the migrate command when the PR adds a migration.
 
 ## Rules (lessons from earlier runs)

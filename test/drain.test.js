@@ -55,7 +55,7 @@ async function board({ probes = { load: () => 1, freeDiskGb: () => 500, heavyLoc
   store.updateSettings({ repositories: { 'org/app': { path: repo } } });
   process.env.CT_BIN = join(import.meta.dirname, '..', 'bin', 'ct');
   let port;
-  const runner = createRunner(store, { claudeBin: bin, codexBin: bin, agyBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 100, usage, probes, env, boardUrl: () => `http://localhost:${port}` });
+  const runner = createRunner(store, { claudeBin: bin, codexBin: bin, agyBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 100, usage, probes: { prHead: () => 'a'.repeat(40), prDiff: () => '', ...probes }, env, boardUrl: () => `http://localhost:${port}` });
   const scheduler = createScheduler(store, { checkup: () => runner.tick(), drain: () => runner.drain() }, { autoStart: false });
   const server = createServer(store, usage, { get: () => ({}) }, runner, scheduler);
   servers.push(server);
@@ -278,14 +278,68 @@ test('drain starts todo cards up to maxParallel and says what blocks the rest; d
   stopAll();
 });
 
+test('manual retry respects parallel, load, disk, quota and hold checks', async t => {
+  const { store, call, runner, stopAll } = await board();
+  t.after(stopAll);
+  const make = () => store.create({ title: 'Sample', repository: 'org/app' });
+  const { id } = make();
+  store.saveRun({ id: 'old', taskId: id, kind: 'coder', status: 'stopped', startedAt: new Date().toISOString() });
+  const retry = () => call('POST', `/tasks/${id}/run`, {});
+  for (const [limits, reason] of [[{ maxLoad: 0.1 }, 'LOAD-HIGH'], [{ maxLoad: null, minFreeDiskGb: 999 }, 'DISK-LOW'],
+    [{ minFreeDiskGb: null, familyCaps: { claude: 0 } }, 'FAMILY-CAP']]) {
+    await call('PATCH', '/claim-conditions', limits);
+    assert.match((await retry()).body.error, new RegExp(reason));
+  }
+  await call('PATCH', '/claim-conditions', { maxParallel: 1, familyCaps: { claude: null } });
+  store.update(id, { description: 'HOLD: waiting' });
+  assert.match((await retry()).body.error, /HOLD/);
+  store.update(id, { description: '' });
+  runner.run(make().id);
+  assert.match((await retry()).body.error, /MAX-PARALLEL/);
+  assert.equal(store.listActiveRuns().length, 1);
+});
+
+test('review binds the displayed repository, PR and open head to the reviewer', async t => {
+  let head = 'a'.repeat(40);
+  const { store, call, stopAll } = await board({ probes: { prHead: () => head } });
+  t.after(stopAll);
+  const { id } = store.create({ title: 'Sample', status: 'pr', repository: 'org/app', pullRequestNumber: 10 });
+  const path = `/tasks/${id}/review`;
+  const target = (await call('GET', path + '-target')).body;
+  assert.equal(target.head, head);
+  for (const body of [{}, { ...target, repository: 'other/app' }, { ...target, pullRequestNumber: 11 }]) {
+    assert.equal((await call('POST', path, body)).status, 409);
+  }
+  head = 'b'.repeat(40);
+  assert.equal((await call('POST', path, target)).status, 409);
+  head = null;
+  assert.equal((await call('POST', path, target)).status, 409);
+  assert.equal(store.listRuns(id).length, 0);
+  head = target.head;
+  const result = await call('POST', path, target);
+  assert.equal(result.status, 201);
+  const brief = readFileSync(result.body.briefPath, 'utf8');
+  assert.match(brief, new RegExp(head));
+  assert.match(brief, /--match-head-commit/);
+  for (const patch of [{ repository: 'other/app' }, { pullRequestNumber: 11 }, { status: 'todo' }]) {
+    assert.equal((await call('PATCH', `/tasks/${id}`, patch)).status, 409);
+  }
+});
+
 test('a stale stop cannot target another run and stop with delete waits for exit', async t => {
   const { store, runner, call, stopAll } = await board();
   t.after(stopAll);
   const { id } = store.create({ title: 'Sample', repository: 'org/app' });
   const run = runner.run(id);
+  for (const action of ['pause', 'resume']) {
+    assert.equal((await call('POST', `/tasks/${id}/${action}`, { runId: 'previous' })).status, 409);
+  }
   const stop = body => call('POST', `/tasks/${id}/stop`, body);
   assert.equal((await stop({ runId: 'previous' })).status, 409);
   assert.equal((await stop({ deleteAfterStop: true })).status, 400);
+  const expected = { updatedAt: store.get(id).updatedAt };
+  store.update(id, { title: 'Edited' });
+  assert.equal((await stop({ runId: run.id, deleteAfterStop: true, expected })).status, 409);
   assert.equal(store.getRun(run.id).stopReason, undefined);
   assert.equal((await stop({ runId: run.id, deleteAfterStop: true })).status, 204);
   assert.equal(store.getRun(run.id).status, 'stopped');
