@@ -55,7 +55,7 @@ async function board({ probes = { load: () => 1, freeDiskGb: () => 500, heavyLoc
   store.updateSettings({ repositories: { 'org/app': { path: repo } } });
   process.env.CT_BIN = join(import.meta.dirname, '..', 'bin', 'ct');
   let port;
-  const runner = createRunner(store, { claudeBin: bin, codexBin: bin, agyBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 100, usage, probes: { mergeReviewed: async () => {}, prHead: () => 'a'.repeat(40), prDiff: () => '', ...probes }, env, boardUrl: () => `http://localhost:${port}` });
+  const runner = createRunner(store, { claudeBin: bin, codexBin: bin, agyBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 100, usage, probes: { cleanupMerged: () => [], mergeReviewed: async () => {}, prHead: () => 'a'.repeat(40), prDiff: () => '', ...probes }, env, boardUrl: () => `http://localhost:${port}` });
   const scheduler = createScheduler(store, { checkup: () => runner.tick(), drain: () => runner.drain() }, { autoStart: false });
   const server = createServer(store, usage, { get: () => ({}) }, runner, scheduler);
   servers.push(server);
@@ -301,7 +301,7 @@ test('manual retry respects parallel, load, disk, quota and hold checks', async 
 
 test('review binds the displayed repository, PR and open head to the reviewer', async t => {
   let head = 'a'.repeat(40);
-  const { store, call, stopAll } = await board({ probes: { mergeReviewed: async () => {}, prHead: () => head } });
+  const { store, call, stopAll } = await board({ probes: { cleanupMerged: () => [], mergeReviewed: async () => {}, prHead: () => head } });
   t.after(stopAll);
   const { id } = store.create({ title: 'Sample', status: 'pr', repository: 'org/app', pullRequestNumber: 10 });
   const path = `/tasks/${id}/review`;
@@ -987,4 +987,64 @@ test('only one matching reviewer can request a merge and stale completion is ref
   finish.resolve();
   assert.equal((await first).status, 409);
   assert.equal(store.get(task.id).status, 'pr');
+});
+
+test('manual Drain previews review and claims, rejects missing or stale consent and runs once', async t => {
+  const { store, call, stopAll } = await board();
+  t.after(stopAll);
+  const pr = store.create({ title: 'Review', status: 'pr', repository: 'org/app', pullRequestNumber: 7 });
+  const preview = async () => (await call('POST', '/claim/dry-run', {})).body;
+  const run = token => call('POST', '/scheduler/drain/run', { token });
+  const first = await preview();
+  assert.deepEqual(first.plan.map(x => [x.action, x.id]), [['review', pr.id]]);
+  assert.equal(store.listActiveRuns().length, 0);
+  assert.equal((await run()).status, 409);
+  const task = store.create({ title: 'Code', repository: 'org/app' });
+  assert.equal((await run(first.token)).status, 409);
+  assert.equal(store.listActiveRuns().length, 0);
+  const next = await preview();
+  assert.deepEqual(next.plan.map(x => x.id), [pr.id, task.id]);
+  const result = await run(next.token);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.jobs.drain.lastResult.reviews, [pr.id]);
+  assert.deepEqual(result.body.jobs.drain.lastResult.started, [task.id]);
+  assert.equal((await run(next.token)).status, 409);
+});
+
+test('lost merge confirmation can be recovered only for the recorded target, without another write', async t => {
+  let writes = 0;
+  const head = 'a'.repeat(40);
+  const result = { number: 7, headRefOid: head, state: 'OPEN' };
+  const { store, runner, call, stopAll } = await board({ probes: {
+    mergeReviewed: async ({ beforeMerge }) => { beforeMerge(); writes++; throw new Error('Confirmation unavailable'); },
+    mergeState: async () => result,
+  } });
+  t.after(stopAll);
+  const task = store.create({ title: 'Review', status: 'pr', repository: 'org/app', pullRequestNumber: 7 });
+  const run = runner.review(task.id);
+  const post = (action, body = {}) => call('POST', '/tasks/' + task.id + '/' + action, body);
+  const request = { agentId: run.agentId, head, reviewerDefects: 2 };
+  assert.equal((await post('merge', request)).status, 409);
+  assert.equal(writes, 1);
+  assert.equal((await post('reconcile')).status, 409);
+  result.state = 'MERGED';
+  result.headRefOid = 'b'.repeat(40);
+  assert.equal((await post('reconcile')).status, 409);
+  assert.equal(store.get(task.id).status, 'pr');
+  result.headRefOid = head;
+  assert.equal((await post('merge', { ...request, head: 'b'.repeat(40) })).status, 409);
+  assert.equal((await post('merge', request)).status, 200);
+  assert.equal(writes, 1);
+  assert.equal(store.get(task.id).reviewerDefects, 2);
+  assert.equal(store.get(task.id).status, 'done');
+});
+
+test('manual Drain skips an unavailable review without blocking independent coding', async t => {
+  const { store, runner, stopAll } = await board({ probes: { prHead: () => null, load: () => 1, freeDiskGb: () => 500 } });
+  t.after(stopAll);
+  const pr = store.create({ title: 'Review', status: 'pr', repository: 'org/app', pullRequestNumber: 7 });
+  const card = store.create({ title: 'Example', repository: 'org/app' });
+  const preview = runner.previewDrain();
+  assert.deepEqual(preview.plan.map(p => p.id), [card.id]);
+  assert.ok(preview.skipped.some(p => p.id === pr.id && p.reason === 'PR-UNAVAILABLE'));
 });

@@ -85,6 +85,8 @@
   </main>
 
   <main id="view-control" class="control" hidden>
+    <section id="control-summary" aria-label="Work summary"></section>
+    <p id="health-warning" role="alert" hidden></p>
     <section id="attention" aria-labelledby="attention-title">
       <div class="attention-head">
         <h2 id="attention-title">Needs attention <span id="attention-count"></span></h2>
@@ -136,9 +138,16 @@
         <div class="ops-head"><h2>Server health</h2><button class="btn" id="ops-refresh">Refresh</button></div>
         <p class="hint" id="ops-status" role="status"></p>
         <div id="health-stats"></div>
+        <div id="health-chart"></div>
         <details><summary>Hourly peaks · last 30 days</summary><div class="ops-scroll" id="health-hours" tabindex="0"></div></details>
         <h2>Change history</h2>
-        <p class="hint">Source identifies the client or process. Only field names and stage changes are recorded. Times use this device’s clock zone.</p>
+        <p class="hint">Source identifies the client or process. Selected numeric settings and switches show previous and new values. Times are local.</p>
+        <form id="audit-filters">
+          <label>Task ID<input id="audit-task" placeholder="Full ID or prefix" maxlength="36"></label>
+          <label>Event<select id="audit-action"><option value="">All events</option><option>created</option><option>edited</option><option>moved</option><option>deleted</option><option>restored</option><option>run</option><option>settings</option></select></label>
+          <button class="btn" type="submit">Apply filters</button>
+          <button class="btn" type="reset">Clear filters</button>
+        </form>
         <ol id="audit-list"></ol>
         <button class="btn" id="ops-new" hidden>Newest</button>
         <button class="btn" id="ops-old" hidden>Older changes</button>
@@ -227,6 +236,16 @@
           <summary>Setup checklist</summary>
           <p class="hint">For manual tracking, create a task and move it between columns. Automation is optional.</p>
           <ol id="setup-checks"></ol>
+          <details class="glossary"><summary>How automation works</summary>
+            <dl>
+              <dt>Drain</dt><dd>Checks for work across all stages. Turning it off stops the timer. Running agents continue.</dd>
+              <dt>Claim</dt><dd>An agent reserves a Todo task for a limited time.</dd>
+              <dt>Worktree</dt><dd>A separate checkout keeps each task’s changes isolated.</dd>
+              <dt>Gate</dt><dd>A test command that must succeed on the commit being reviewed.</dd>
+              <dt>Verification</dt><dd>An agent checks the work and reports a score. Waiting means it has not started.</dd>
+              <dt>HOLD</dt><dd>Open the card, answer the question in its description and remove the HOLD line when ready.</dd>
+            </dl>
+          </details>
         </details>
         <div class="pane-label">Tasks at a time</div>
         <p class="hint">How many tasks each state can hold; Steps 1-3 share one limit. Leave a state blank for no limit. A full state refuses
@@ -250,7 +269,7 @@
         <p class="hint">The board's own timers. Check-up heartbeats running agents, ends runs whose process is gone and flags stalled agents and stale PRs. Drain starts PR reviews and
           claims Todo cards under the claim conditions below. A job switched off stays off after a restart.</p>
         <div id="scheduler-grid"></div>
-        <p class="hint">Preview uses saved settings. It checks the next Todo task without starting an agent.</p>
+        <p class="hint">Preview uses saved settings and lists eligible steps without starting agents. Run once works even when the timer is off.</p>
         <button type="button" class="btn" id="dry-run">What would Drain start now?</button>
         <pre class="dry-run" id="dry-run-result" role="status" hidden></pre>
         <details class="advanced"><summary>Advanced · Claim conditions and resource limits</summary>
@@ -272,6 +291,7 @@
        </div>
       
       <div class="dialog-foot">
+        <button type="button" class="btn" id="retry-settings" hidden>Retry loading</button>
         <span class="error" id="settings-error" role="alert"></span>
         <button type="button" class="btn" id="cancel-settings">Undo changes</button>
         <button type="submit" class="btn primary">Save</button>
@@ -294,7 +314,7 @@
           <code>verify</code>, onto PR / Merge to <code>pr</code>. Agents move the card and report every run they make, so the board can show
           tokens, cost and time per step. API calls use the state id, not the column label.</p>
       </div>
-      <div class="perf-table-wrap">
+      <div class="perf-table-wrap" tabindex="0">
         <table class="perf-table doc-table">
           <thead><tr><th>State id</th><th>State · board column</th><th>Meaning</th></tr></thead>
           <tbody>
@@ -365,7 +385,7 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
         <p>Base URL: <code class="origin"></code>. Task responses are the full task JSON plus a derived
           <code>metrics</code> object (per-step tokens, cost, wall time, bottleneck).</p>
       </div>
-      <div class="perf-table-wrap">
+      <div class="perf-table-wrap" tabindex="0">
         <table class="perf-table doc-table">
           <thead><tr><th>Method</th><th>Endpoint</th><th>Request</th><th>Response</th><th>Description</th></tr></thead>
           <tbody>
@@ -498,6 +518,19 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
     </div>
   </dialog>
 
+  <dialog id="run-once" aria-labelledby="run-once-title" aria-describedby="run-once-note">
+    <div class="dialog-head"><h2 id="run-once-title">Run Drain once?</h2></div>
+    <div class="pane">
+      <p id="run-once-note">Uses saved settings. Agents may push code and merge PRs. The timer setting stays unchanged.</p>
+      <pre id="run-plan" class="dry-run" tabindex="0"></pre>
+      <p id="run-error" role="alert" class="error"></p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="btn" id="run-cancel" autofocus>Cancel</button>
+      <button type="button" class="btn primary" id="run-confirm" disabled>Confirm run</button>
+    </div>
+  </dialog>
+
   <dialog id="drain-dialog" aria-labelledby="drain-title" aria-describedby="drain-description">
     <form id="drain-form" method="dialog">
       <div class="dialog-head"><h2 id="drain-title"></h2></div>
@@ -544,9 +577,11 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
           </details>
         </section>
         <section class="pane pane-run" id="run-pane">
-          <div class="pane-tabs" role="tablist" aria-label="Task activity">
+          <div class="pane-tabs">
+            <div class="activity-tabs" role="tablist" aria-label="Task activity">
             <button type="button" class="pane-tab" role="tab" data-tab="detail" id="detail-tab" aria-controls="run-detail">Run Detail</button>
             <button type="button" class="pane-tab" role="tab" data-tab="log" id="log-tab" aria-controls="run-log">Log</button>
+            </div>
             <span class="log-status" id="log-status"></span>
             <button type="button" class="agent-btn" id="log-pause" hidden>❚❚ Pause</button>
             <button type="button" class="agent-btn danger" id="log-stop" hidden>■ Stop</button>

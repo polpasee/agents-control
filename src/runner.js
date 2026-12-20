@@ -14,7 +14,7 @@ import { worktreeOf, setupWorktree, cleanupMerged, cleanupNoPr, cleanupError, sw
 import { startOf, groupBusyNow, reused, stallVerdict, retryable, stalledStop, mayRetry, quotaRefusal, prStale, mainRedAfter } from './recovery.js';
 import { DISK_CLEAN_COOLDOWN_MS } from './diskclean.js';
 import { fromSource } from './operations.js';
-import { mergeReviewed } from './merge.js';
+import { mergeReviewed, mergeState } from './merge.js';
 import { heavyLockAlert } from './gates.js';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -135,7 +135,7 @@ export function createRunner(store, {
   diskClean, diskCleanCooldownMs = DISK_CLEAN_COOLDOWN_MS,
 } = {}) {
   // startOf: when a pid's process started (pid reuse); groupBusy: does an agent have a live process of its own (stall check).
-  const probes = { ...defaultProbes(runsDir), startOf, groupBusy: groupBusyNow, prDiff, prHead, heavyLockAlert, mergeReviewed, ...given };
+  const probes = { ...defaultProbes(runsDir), startOf, groupBusy: groupBusyNow, prDiff, prHead, heavyLockAlert, mergeReviewed, mergeState, cleanupMerged, ...given };
   mkdirSync(runsDir, { recursive: true });
   const urlOf = () => (typeof boardUrl === 'function' ? boardUrl() : boardUrl);
   const children = new Map(); // runId -> ChildProcess, for runs this server started
@@ -276,9 +276,9 @@ export function createRunner(store, {
     const status = mode || refused ? 'stopped' : error ? 'failed' : 'exited';
     let cleaned = null;
     const noPr = run.kind === 'coder' && stored.outcome === 'complete-nopr' && task?.status === 'done';
-    if (run.kind === 'reviewer' && status === 'exited' && task?.status === 'done') {
+    if (run.kind === 'reviewer' && (status === 'exited' || stored.reconciledAt) && task?.status === 'done') {
       const profile = store.getSettings().repositories[task.repository];
-      cleaned = profile ? cleanupMerged(profile, task) : null;
+      cleaned = profile ? probes.cleanupMerged(profile, task) : null;
     } else if (noPr && status === 'exited') {
       const profile = store.getSettings().repositories[task.repository];
       cleaned = profile ? cleanupNoPr(profile, task) : null;
@@ -436,12 +436,12 @@ export function createRunner(store, {
     && !activeRunOf(task.id);
   const reviewMayRun = (task) => {
     const last = latestRun(task.id, 'reviewer');
-    return !['failed', 'stopped'].includes(last?.status) || retryDue(last, task);
+    return !last?.pendingMerge && (!['failed', 'stopped'].includes(last?.status) || retryDue(last, task));
   };
 
   // Starts the card's Coder: a todo card is claimed for round 1; a card due for rework gets its next round with
   // the Verifier's findings. null: no such task; false: neither (or an agent is already on it). No profile: 400.
-  const run = (taskId) => {
+  const run = (taskId, expectedReview) => {
     const found = store.get(taskId);
     if (!found) return null;
     if (activeRunOf(taskId)) return false; // never a second agent beside a live one (its lease may have lapsed)
@@ -456,7 +456,7 @@ export function createRunner(store, {
     if (promoted || (from && existsSync(worktreeOf(profile.path, taskId).dir) && (from !== 'pr' || found.pullRequestNumber))) {
       const task = promoted ? store.clearHeld(taskId) : store.resumeHeld(taskId, { agentId });
       if (!task || task.queuedAt) return task;
-      if (from === 'pr') return review(taskId);
+      if (from === 'pr') return review(taskId, expectedReview);
       if (from === 'verify') return verify(taskId);
       const round = latestRun(taskId, 'coder')?.round ?? 1;
       const resumed = `\n## Resumed after HOLD\n\nThe owner answered your question (see the description). The card is back in ${from} (Step ${STEP_OF[from]}) `
@@ -688,6 +688,34 @@ export function createRunner(store, {
   };
 
   const merging = new Set();
+  // A durable receipt precedes the only external write. Recovery only reads GitHub.
+  const reconcile = async id => {
+    const run = latestRun(id, 'reviewer');
+    const receipt = run?.pendingMerge;
+    if (!receipt || merging.has(id)) return false;
+    const matches = () => {
+      const task = store.get(id);
+      const active = activeRunOf(id);
+      return task?.status === 'pr' && !task.queuedAt && task.repository === receipt.repository &&
+        task.pullRequestNumber === receipt.pullRequestNumber && latestRun(id, 'reviewer')?.id === run.id &&
+        (!active || active.id === run.id);
+    };
+    if (!matches()) return false;
+    merging.add(id);
+    try {
+      const remote = await probes.mergeState(receipt);
+      if (remote?.state !== 'MERGED' || remote.number !== receipt.pullRequestNumber || remote.headRefOid !== receipt.head) return false;
+      const restored = store.transaction(() => {
+        if (!matches()) return false;
+        patchRun(run.id, { pendingMerge: null, reconciledAt: nowIso() });
+        return store.update(id, { status: 'done', reviewerDefects: receipt.reviewerDefects, lastError: '' });
+      });
+      if (restored && !activeRunOf(id)) cleanup(id);
+      return restored;
+    } finally {
+      merging.delete(id);
+    }
+  };
   const merge = async (id, { agentId, head, reviewerDefects }) => {
     const task = store.get(id);
     const run = activeRunOf(id);
@@ -696,6 +724,7 @@ export function createRunner(store, {
     if (!/^[a-f0-9]{40}$/.test(head) || !Number.isSafeInteger(reviewerDefects) || reviewerDefects < 0) {
       throw new ValidationError('Provide the final commit and a non-negative defect count.');
     }
+    if (run.pendingMerge) return run.pendingMerge.head === head && reconcile(id);
     const profile = profileOf(task);
     const stillCurrent = () => {
       const active = activeRunOf(id);
@@ -708,8 +737,15 @@ export function createRunner(store, {
     if (!stillCurrent()) return false;
     merging.add(id);
     try {
-      await probes.mergeReviewed({ task, profile, head, stillCurrent });
-      return store.transaction(() => stillCurrent() && store.update(id, { status: 'done', reviewerDefects }));
+      const beforeMerge = () => patchRun(run.id, { pendingMerge: {
+        repository: task.repository, pullRequestNumber: task.pullRequestNumber, head, reviewerDefects,
+      } });
+      await probes.mergeReviewed({ task, profile, head, stillCurrent, beforeMerge });
+      return store.transaction(() => {
+        if (!stillCurrent()) return false;
+        patchRun(run.id, { pendingMerge: null });
+        return store.update(id, { status: 'done', reviewerDefects });
+      });
     } finally {
       merging.delete(id);
     }
@@ -722,7 +758,7 @@ export function createRunner(store, {
     if (!task) return null;
     const profile = store.getSettings().repositories[task.repository];
     if (task.status !== 'done' || activeRunOf(taskId) || !profile) return false;
-    const steps = cleanupMerged(profile, task);
+    const steps = probes.cleanupMerged(profile, task);
     store.update(taskId, { lastError: cleanupError(steps) });
     return { steps };
   };
@@ -762,7 +798,7 @@ export function createRunner(store, {
   // Quota stop: an agent whose family's 5-hour or 7-day quota reached quotaStopPercent is frozen, its worktree's changes are
   // committed (a WIP commit, so a re-run continues from them), then it is stopped. Agents of Critical cards (Coder, Verifier
   // and reviewer) and agents of other families go on.
-  const quotaGuard = () => {
+  const quotaGuard = (preview = false) => {
     const limit = readConditions(store).quotaStopPercent;
     const stopped = [];
     if (limit == null) return stopped;
@@ -772,6 +808,10 @@ export function createRunner(store, {
       if (!card || card.authMode === 'api-key' || usedPercent(card) < limit) continue;
       const task = store.get(r.taskId);
       if (task?.priority === 'critical') continue;
+      if (preview) {
+        stopped.push({ id: r.taskId, title: task?.title, action: 'quota stop', runId: r.id });
+        continue;
+      }
       const profile = task && store.getSettings().repositories[task.repository];
       signal(r, 'SIGSTOP');
       let saved = false;
@@ -941,6 +981,12 @@ export function createRunner(store, {
       if (!(now - since >= STUCK_PR_MS)) continue;
       if (store.holdStuckPr(t.id, `Check-up: card sat in PR / Merge ${Math.round((now - since) / 60000)}m with no PR number and no agent on it (branch not pushed or PR not opened?). Moved back to todo so it does not hold the PR slot; check the worktree, then answer to release it.`, now)) result.stuckPr.push(t.id);
     }
+    for (const task of store.list().filter(t => t.status === 'pr')) {
+      if (latestRun(task.id, 'reviewer')?.pendingMerge) {
+        // A failed read leaves the receipt available for the next check-up or a manual check.
+        void reconcile(task.id).catch(() => {});
+      }
+    }
     if (runClean) result.diskClean = maybeCleanDisk(now);
     result.alerts = alerts(now);
     return result;
@@ -949,9 +995,9 @@ export function createRunner(store, {
 
   // What Drain would start now and why not the others; no side effects (POST /api/claim/dry-run). drain: false = the card
   // dialog's Start button, which skips the Drain-only blockers (NO-NEW-CLAIMS, CLAIM-BUDGET); overrideHold skips QUEUE-HOLD only.
-  const evaluate = (tasks = store.list(), { drain = true, overrideHold = false, retry = false } = {}) => evaluateClaim({
+  const evaluate = (tasks = store.list(), { drain = true, overrideHold = false, retry = false, projected = [] } = {}) => evaluateClaim({
     tasks, repositories: store.getSettings().repositories, conditions: readConditions(store),
-    activeRuns: activeRuns(), usage: usage.get(), load: probes.load(), freeDiskGb: probes.freeDiskGb(), supported: SUPPORTED,
+    activeRuns: [...activeRuns(), ...projected], usage: usage.get(), load: probes.load(), freeDiskGb: probes.freeDiskGb(), supported: SUPPORTED,
     limits: store.getSettings().limits, queueLimit: store.getSettings().queueLimit, authKeyMissing, drain, overrideHold, retry,
     lastRunOf: (id) => store.listRuns(id).find((r) => (r.kind ?? 'coder') === 'coder') ?? null, mainRed: mainRedMap(),
   });
@@ -983,21 +1029,68 @@ export function createRunner(store, {
     return Promise.resolve(usage.refresh()).catch(() => {});
   };
 
+  const dueGroups = tasks => [
+    ['review', tasks.filter(t => t.status === 'pr' && !t.queuedAt && !t.heldFrom && t.pullRequestNumber && !activeRunOf(t.id) && reviewMayRun(t))],
+    ['verify', tasks.filter(t => t.status === 'verify' && (verifyDue(t) || verifyRetryDue(t)))],
+    ['rework', tasks.filter(t => (t.status === 'implement' && reworkDue(t)) || (CODING_STATES.includes(t.status) && resumeAuto(t)) || heldPromoted(t))],
+  ];
+  const priorityOrder = (a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority);
+  const previewDrain = () => {
+    const tasks = store.list();
+    const limits = readConditions(store);
+    const plan = quotaGuard(true);
+    const projected = [];
+    const unavailable = [];
+    const active = activeRuns();
+    const add = (task, action) => {
+      const role = task.heldFrom === 'pr' ? 'review' : task.heldFrom === 'verify' ? 'verify' : action;
+      const kind = role === 'review' ? 'reviewer' : role === 'verify' ? 'verifier' : 'coder';
+      const family = familyOf(kind === 'reviewer' ? reviewerPlan(task).model : kind === 'verifier' ? task.verificationModel : task.codingModel);
+      const { id, title, repository, pullRequestNumber } = task;
+      const target = kind === 'reviewer' ? { repository, pullRequestNumber, head: probes.prHead(repository, pullRequestNumber) } : undefined;
+      if (target && !target.head) {
+        unavailable.push({ id, title, reason: 'PR-UNAVAILABLE' });
+        return false;
+      }
+      plan.push({ id, title, action, role, repository, target });
+      projected.push({ taskId: id, family, kind });
+      return true;
+    };
+    for (const [action, list] of dueGroups(tasks)) {
+      for (const task of list.sort(priorityOrder)) {
+        if ([...active, ...projected].filter(r => (r.kind === 'coder') === (action === 'rework')).length >= limits.maxParallel) break;
+        add(task, action);
+      }
+    }
+    const result = evaluate(tasks);
+    for (let i = 0; i < Math.min(50, limits.claimBudget ?? 50); i++) {
+      const { candidate } = evaluate(tasks, { projected });
+      if (!candidate) break;
+      const index = tasks.findIndex(t => t.id === candidate.id);
+      if (!add(tasks[index], 'coding')) break;
+      tasks[index] = { ...tasks[index], status: 'explore' };
+    }
+    return { ...result, plan, skipped: [...unavailable, ...result.skipped] };
+  };
+
   // The Drain job: first the cards already in the workflow (a review for each PR, a Verifier for each verify card, the next
   // Coder round for each rework; Critical cards first), then new todo cards while the claim conditions allow. A card whose
   // last agent of that step failed or was stopped waits for the owner's button. With claimNew off (or the claim budget spent) only
   // the first part runs: running work finishes, nothing new is claimed.
-  const drain = (now = Date.now()) => {
+  const drain = (now = Date.now(), approved) => {
     const result = { reviews: [], verifies: [], reworks: [], started: [], blockers: [], skipped: [], quotaStops: quotaGuard(), diskClean: null };
     const isCoding = (r) => (r.kind ?? 'coder') === 'coder';
     // Each kind of agent has its own room under maxParallel, so Coders at the limit never keep a Verifier or reviewer
     // from finishing the cards already in flight (and the claim loop below cannot refill a slot ahead of them).
     const roomFor = (fn) => activeRuns().filter((r) => isCoding(r) === (fn === run)).length < readConditions(store).maxParallel;
-    const attempt = (list, fn, ids) => {
-      for (const t of [...list].sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority))) {
+    const attempt = (action, list, fn, ids) => {
+      for (const t of list.sort(priorityOrder)) {
+        const item = approved?.find(p => p.id === t.id && p.action === action);
+        if (approved && !item) continue;
         if (!roomFor(fn)) return;
         try {
-          if (fn(t.id)) ids.push(t.id);
+          if (fn(t.id, item?.target)) ids.push(t.id);
+          else if (approved) result.skipped.push({ id: t.id, reason: 'NO-LONGER-READY' });
         } catch (err) {
           result.skipped.push({ id: t.id, title: t.title, reason: 'ERROR', message: err.message });
         }
@@ -1005,12 +1098,14 @@ export function createRunner(store, {
     };
     const tasks = store.list();
     refreshIfStale(tasks);
-    attempt(tasks.filter((t) => t.status === 'pr' && !t.queuedAt && !t.heldFrom && t.pullRequestNumber && !activeRunOf(t.id) && reviewMayRun(t)), review, result.reviews);
-    attempt(tasks.filter((t) => verifyDue(t) || verifyRetryDue(t)), verify, result.verifies);
-    attempt(tasks.filter((t) => reworkDue(t) || resumeAuto(t) || heldPromoted(t)), run, result.reworks);
+    for (const [action, list] of dueGroups(tasks)) {
+      if (action === 'review') attempt(action, list, review, result.reviews);
+      if (action === 'verify') attempt(action, list, verify, result.verifies);
+      if (action === 'rework') attempt(action, list, run, result.reworks);
+    }
     for (let guard = 0; guard < 50; guard++) {
       let ev = evaluate();
-      if (!ev.candidate && !result.diskClean && ev.blockers.some((b) => b.reason === 'DISK-LOW')) {
+      if (!approved && !ev.candidate && !result.diskClean && ev.blockers.some((b) => b.reason === 'DISK-LOW')) {
         const cleaned = maybeCleanDisk(now);
         if (cleaned) {
           result.diskClean = cleaned;
@@ -1023,7 +1118,9 @@ export function createRunner(store, {
         break;
       }
       try {
-        if (!run(ev.candidate.id)) break;
+        const item = approved?.find(p => p.id === ev.candidate.id && p.action === 'coding');
+        if (approved && !item) break;
+        if (!run(ev.candidate.id, item?.target)) break;
         result.started.push(ev.candidate.id);
         spendClaim(store);
       } catch (err) {
@@ -1057,7 +1154,7 @@ export function createRunner(store, {
   return {
     run, start, verify, verdict, finding, rework, review, cleanup, sweep, stop, tick, drain, evaluate, refreshIfStale, onAdvance, onCompleteNoPr, advanceGate, reportMainRed, clearMainRed, mainRed: mainRedState,
     cleanDisk: diskClean && (() => maybeCleanDisk(Date.now(), { force: true })),
-    reviewTarget, merge,
+    reviewTarget, merge, reconcile, previewDrain,
     pause: (taskId, runId) => setPaused(taskId, true, runId),
     resume: (taskId, runId) => setPaused(taskId, false, runId),
     status: (tasks = store.list()) => ({

@@ -39,13 +39,23 @@ export function waitText(ms) {
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
 }
 
-// The card's queue badge: "Queue #2 · 12m" for a queued card; "Reviewing" for the active card of a pr that has a
-// queue (only pr: in the other states a card's state badge already says what it does); "Verifying" for any
-// active verify card. Null: no badge.
-export function queueBadge(task, tasks, now) {
+// A stage or a reserved slot does not prove an agent is running.
+export function activityLabel(task, run, enabled = true) {
+  if (task.queuedAt) return `Waiting for slot #${task.queuePosition ?? '–'}`;
+  if (run?.pendingMerge && task.status === 'pr') return 'Check merge status';
+  if (run?.status === 'running' || run?.status === 'paused') {
+    const role = { coder: 'Coder', reviewer: 'Reviewer', verifier: 'Verifier' }[run.kind] ?? 'Agent';
+    return `${role} ${run.status}`;
+  }
+  if (run?.status === 'failed') return 'Run failed';
+  if (run?.status === 'stopped') return 'Stopped';
+  if (!enabled) return 'Manual';
+  return `Waiting for ${task.status === 'verify' ? 'verification' : task.status === 'pr' ? 'review' : 'coding'}`;
+}
+
+export function queueBadge(task, tasks, now, run, enabled) {
   if (task.queuedAt) return `Queue${task.queuePosition ? ` #${task.queuePosition}` : ''} · ${waitText(now - Date.parse(task.queuedAt))}`;
-  if (task.status === 'pr' && tasks.some((t) => t.status === 'pr' && t.queuedAt)) return 'Reviewing';
-  if (task.status === 'verify') return 'Verifying';
+  if (task.status === 'verify' || task.status === 'pr') return activityLabel(task, run, enabled);
   return null;
 }
 

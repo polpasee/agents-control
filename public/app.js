@@ -5,7 +5,7 @@ import { createTopology3D, centreShift } from './topology3d.js';
 import { SPACE, PHASE, phaseOf, progressOf, skyShadows } from './topology-theme.js';
 import { optionsHtml, keepStoredOption } from './select-options.js';
 import { changes, settingsBaseline } from './edits.js';
-import { BOARD_COLUMNS, cardsOfColumn, cardTitleHtml, dialogTitleHtml, dropStatus, filterTasks, isQueueHoldOnly, onHold, queueBadge, reworkBadgeHtml, withReviewerFixes } from './board.js';
+import { BOARD_COLUMNS, cardsOfColumn, cardTitleHtml, dialogTitleHtml, dropStatus, filterTasks, isQueueHoldOnly, onHold, queueBadge, activityLabel, reworkBadgeHtml, withReviewerFixes } from './board.js';
 import { fmtMinutes, fmtWholeDollars, formatPrTick, prsStacks, seriesColor, spendSummary } from './format.js';
 
 const COLUMNS = {
@@ -51,19 +51,37 @@ function fmtDur(ms) {
 
 const fmtEvery = (sec) => fmtDur(sec * 1000).replace(/ 00[sm]$/, '');
 
+let signedOut = false;
 const snapshots = new Map();
 async function api(method, path, body, headers) {
   const cacheable = method === 'GET' && ['/tasks', '/runs', '/settings'].includes(path);
   const cached = cacheable && snapshots.get(path);
+  if (signedOut) throw new Error('Session ended');
   const res = await fetch(`/api${path}`, {
     method,
     signal: method === 'GET' ? AbortSignal.timeout(12000) : undefined,
-    headers: body ? { 'content-type': 'application/json', ...headers } : cached ? { 'if-none-match': cached.tag } : {},
+    headers: body ? { 'content-type': 'application/json', ...headers } : cacheable ? { ...(cached && { 'if-none-match': cached.tag }), ...(path === '/tasks' && { 'x-board-delta': '1' }) } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401 && !signedOut) {
+    signedOut = true;
+    snapshots.clear();
+    stopLog();
+    showControlLog(false);
+    document.body.hidden = true;
+    location.replace('/pair?expired');
+    throw new Error('Session ended');
+  }
   if (res.status === 304 && cached) return cached.data;
   if (res.status === 204) return { deletedAt: res.headers.get('X-Deleted-At') };
-  const data = await res.json();
+  let data = await res.json();
+  if (res.status === 403) throw new Error('Access denied. Check the permissions of this link.');
+  if (cached && path === '/tasks' && data.changed) {
+    const combined = new Map(cached.data.map(t => [t.id, t]));
+    for (const id of data.removed) combined.delete(id);
+    for (const task of data.changed) combined.set(task.id, task);
+    data = [...combined.values()];
+  }
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, data });
   if (cacheable) {
     const tag = res.headers.get('etag');
@@ -125,7 +143,7 @@ function cardHtml(t, i, merged) {
   const model = live?.model ?? (roleNow && t[`${roleNow}Model`]);
   const effort = live ? live.effort : roleNow && t[`${roleNow}Effort`];
   const text = [model && badgeModel(model), effort && (EFFORT_SHORT[effort] || effort)].filter(Boolean).join(':');
-  const state = live ? (live.status === 'paused' ? 'Paused' : 'Running') : m.groups.some((g) => g.running) ? 'Running' : '';
+  const state = live ? (live.status === 'paused' ? 'Paused' : 'Running') : '';
   if (text || state) {
     extra.push(`<span class="pill ${state === 'Running' ? 'running' : state === 'Paused' ? 'paused' : 'mode'}" title="${esc(`${{ coding: 'Coding', verification: 'Verification', pr: 'PR' }[roleNow] ?? ''}: ${[model, effort].filter(Boolean).join(' / ') || 'default'}${state ? ` · agent ${state.toLowerCase()}` : ''}`)}">${esc(text || 'Agent')}${state ? `-${state}` : ''}</span>`);
   }
@@ -135,14 +153,14 @@ function cardHtml(t, i, merged) {
   if (late) {
     extra.push(`<span class="pill late" title="${esc(`${COLUMNS[late.long][1]} lasted ${fmtDur(late.longMs)}, then ${COLUMNS[late.short][1]} ${fmtDur(late.shortMs)}: the Coder may have run board.py advance late, so these state times are off`)}">advance late?</span>`);
   }
-  const queue = queueBadge(t, tasks, Date.now());
+  const queue = queueBadge(t, tasks, Date.now(), run, meta.runnerEnabled);
   return `
     <article class="card" tabindex="0" aria-label="${esc(t.title)}" draggable="${meta.access !== 'read'}" data-id="${esc(t.id)}" style="animation-delay:${i * 40}ms">
       <div class="card-top">
         <span class="card-lead"><span class="pill ${esc(t.priority)}">${esc(t.priority)}</span>${reworkBadgeHtml(t)}${onHold(t) ? '<span class="pill hold" title="A description line starts with HOLD: automatic claiming skips this card">HOLD</span>' : ''}${t.needsInput ? `<span class="pill need-input" title="${esc(t.needsInput.question)}">NEED INPUT</span>` : ''}${t.status === 'done' && t.lastError?.startsWith('cleanup ') ? `<span class="pill need-input" title="${esc(t.lastError)}">CLEANUP FAILED</span>` : ''}${(runnerState?.runner?.alerts ?? []).filter((a) => a.taskId === t.id).map((a) => `<span class="pill alert" title="${esc(a.message)}">${esc(a.kind)}</span>`).join('')}</span>
         ${merged ? `<span class="pill state-badge" data-state="${esc(t.status)}">${esc(COLUMNS[t.status][1])}</span>` : ''}
         ${t.queuedAt ? `<span class="pill queue" title="Waiting for a free ${esc(COLUMNS[t.status][1])} slot since ${esc(t.queuedAt)}; #1 is promoted next (critical, then docs-only PRs, then the longest waiting; in pr a PR sharing a file with one in review is passed over)">${esc(queue)}</span>`
-          : queue ? `<span class="pill ${t.status === 'verify' ? 'verifying' : 'reviewing'}" title="${t.status === 'verify' ? 'Holds a verification slot' : 'Holds the review slot; the cards marked Queue wait for it'}">${esc(queue)}</span>` : ''}
+          : queue ? `<span class="pill ${live?.status === 'running' ? 'running' : 'activity'}">${esc(queue)}</span>` : ''}
       </div>
       ${cardTitleHtml(t, esc)}
       <div class="card-journey${t.status === 'todo' || t.status === 'done' ? '' : ' live'}">${journeyHtml(t)}</div>
@@ -169,6 +187,9 @@ function agentControlsHtml(t) {
   const active = run && ACTIVE_RUN.includes(run.status);
   const btn = (act, label, title, cls = '') => `<button type="button" class="agent-btn ${cls}" data-act="${act}" data-id="${esc(t.id)}" title="${esc(title)}">${label}</button>`;
   const parts = [];
+  if (t.status === 'pr' && run?.pendingMerge && meta.diagnosticsEnabled) {
+    parts.push(btn('reconcile', 'Reconcile merge', 'Check GitHub for this exact commit. No merge will be sent.'));
+  }
   // A running agent's state, Pause, Stop and its log live in the card's dialog (the Log tab); the card only starts agents.
   if (!active) {
     const ours = t.claimedBy === `ct:${t.id.slice(0, 8)}` && !t.queuedAt;
@@ -249,6 +270,7 @@ async function agentAction(act, id, opts = {}) {
       return api('POST', `/tasks/${id}/start`, { ...opts, expected: { ...originalTask, status: 'todo' } });
     },
     verify: () => api('POST', `/tasks/${id}/verify`, {}),
+    reconcile: () => api('POST', `/tasks/${id}/reconcile`, {}),
     review: () => api('POST', `/tasks/${id}/review`, opts),
     stop: () => api('POST', `/tasks/${id}/stop`, { runId: activeRunId() }),
     pause: () => api('POST', `/tasks/${id}/pause`, { runId: activeRunId() }),
@@ -256,6 +278,7 @@ async function agentAction(act, id, opts = {}) {
   }[act];
   try {
     await call();
+    if (act === 'reconcile') showToast('GitHub confirmed the merge. Task completed.');
     if (act === 'review') reviewDialog.close();
     await load();
     if (act === 'start' && dialog.open && editingId === id) {
@@ -751,6 +774,15 @@ function renderAttention() {
       if (skipped.length) notes.push(`Skipped · ${skipped.map(([reason, n]) => `${claimLabel(reason)} ×${n}`).join(', ')}`);
     }
   }
+  const active = allRuns.filter(r => ACTIVE_RUN.includes(r.status));
+  const summary = [
+    ['Running', active.filter(r => r.status === 'running').length],
+    ['Paused', active.filter(r => r.status === 'paused').length],
+    ['Queued', tasks.filter(t => t.queuedAt).length],
+    ['Waiting', tasks.filter(t => activityLabel(t, runsByTask.get(t.id), meta.runnerEnabled).startsWith('Waiting for ') &&
+      !t.queuedAt && t.status !== 'todo' && t.status !== 'done').length],
+  ];
+  $('#control-summary').innerHTML = summary.map(([name, count]) => `<span><b>${count}</b>${name}</span>`).join('');
   $('#attention-info').hidden = !notes.length;
   $('#attention-info').innerHTML = notes.map(note => `<span>${esc(note)}</span>`).join('');
 }
@@ -771,10 +803,7 @@ function renderWork() {
   const rows = workRows(tasks, runsByTask, Date.now(), sort);
   const focused = workList.contains(document.activeElement) && document.activeElement.dataset.task;
   workList.innerHTML = rows.map(({ task, elapsed, run, cost }) => {
-    const state = task.queuedAt ? `Waiting for slot #${task.queuePosition ?? '–'}`
-      : ACTIVE_RUN.includes(run?.status) ? `${KIND_LABEL[run.kind] ?? 'Agent'} ${run.status}`
-      : run?.status === 'failed' ? 'Run failed'
-      : !meta.runnerEnabled ? 'Manual' : `Waiting for ${task.status === 'verify' ? 'verification' : task.status === 'pr' ? 'review' : 'coding'}`;
+    const state = activityLabel(task, run, meta.runnerEnabled);
     return `<button type="button" data-task="${esc(task.id)}">
       <strong>${esc(task.title)}</strong><b>${fmtDur(elapsed)}</b>
       <span>${esc(COLUMNS[task.status][1])} · ${esc(state)}</span><span>${fmtCost(cost, task.metrics.costPartial)}</span>
@@ -1420,11 +1449,23 @@ form.addEventListener('submit', async (e) => {
   if (form.inert || meta.access === 'read') return;
   form.inert = true;
   try {
-    await (editingId ? saveEdits(false) : api('POST', '/tasks', taskValues(), { 'Idempotency-Key': createKey }));
-    if (!editingId) resetFilters();
+    const creating = !editingId;
+    const saved = await (creating ? api('POST', '/tasks', taskValues(), { 'Idempotency-Key': createKey }) : saveEdits(false));
+    if (creating) resetFilters();
     clearDraft();
     dialog.close();
     await load();
+    if (creating) {
+      const selector = `.card[data-id="${CSS.escape(saved.id)}"]`;
+      if (!board.querySelector(selector) && tasks.some(t => t.id === saved.id)) {
+        search.value = saved.id;
+        renderBoard(true);
+      }
+      const card = board.querySelector(selector);
+      card?.focus();
+      card?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      showToast(card ? 'Task created' : 'Task saved. Waiting for board refresh.');
+    }
   } catch (err) {
     $('#form-error').textContent = err.message;
   } finally {
@@ -1560,22 +1601,32 @@ $('#setting-tabs').addEventListener('click', (e) => {
 
 // Fills the form from the stored settings: on entering #setting and on Undo changes.
 async function fillSettings() {
+  settingsReload = false;
   settingsForm.inert = true;
   try {
     await populateSettings();
     initialSettings = readSettingsForm();
+    settingsUnavailable = false;
     const profiles = Object.values(settings.repositories);
     const ready = profiles.filter(p => p.gates?.fast && p.gates?.full).length;
+    const missing = Object.entries(settings.repositories).map(([name, p]) => {
+      const gates = ['fast', 'full'].filter(key => !p.gates?.[key]);
+      return gates.length ? `<li>${esc(name)} · Missing gates: ${gates.join(', ')}</li>` : '';
+    }).join('');
     $('#setup-checks').innerHTML = `
       <li>${meta.runnerEnabled ? 'Runner enabled. Agents can push and merge.' : 'Manual mode. Enable the runner only on a trusted machine.'}</li>
       <li><a href="#setting" data-settings="repos">Repositories</a> · ${profiles.length} connected. ${ready} with both fast and full test commands.</li>
-      <li><a href="#setting" data-settings="scheduler">Scheduler</a> · ${initialSettings.scheduler?.drain.enabled ? 'Drain is on. Eligible tasks can start automatically.' : 'Drain is off. Preview which task would start before turning it on.'}</li>`;
+      ${missing}
+      <li><a href="#setting" data-settings="scheduler">Scheduler</a> · ${initialSettings.scheduler?.drain.enabled ? 'Drain is on. Eligible tasks can start automatically.' : 'Drain is off. Use Preview in Scheduler to check all eligible work before enabling it.'}</li>`;
     dirtyNotice.hidden = true;
   } catch (err) {
+    settingsUnavailable = true;
     initialSettings = null;
-    $('#settings-error').textContent = `Could not load settings. Use Undo changes to retry. ${err.message}`;
+    $('#settings-error').textContent = `Could not load settings. Retrying automatically. ${err.message}`;
   } finally {
     settingsForm.inert = false;
+    $('#retry-settings').hidden = !settingsUnavailable;
+    for (const pane of settingsForm.querySelectorAll('.pane')) pane.inert = settingsUnavailable;
     settingsForm.querySelector('[type=submit]').disabled = !initialSettings;
     if (meta.access === 'read') {
       for (const field of settingsForm.querySelectorAll('input, select, textarea, button:not([data-repo-tab])')) field.disabled = true;
@@ -1648,7 +1699,7 @@ async function loadAgentSettings() {
       <div class="limit-row model-row">
         <label class="model-toggle"><input type="checkbox" name="job-${name}"${j.enabled ? ' checked' : ''}><span>${name === 'checkup' ? 'Check-up' : 'Drain'}</span></label>
         <label class="inline">every <input type="number" name="every-${name}" min="10" max="86400" required step="1" value="${j.intervalSec}"> s</label>
-        <button type="button" class="btn" data-run-job="${name}">Run now</button>
+        <button type="button" class="btn" data-run-job="${name}">Run ${name === 'drain' ? 'Drain once' : 'check-up'}</button>
       </div>`).join('') + settingRow('Keep Mac awake while Drain is on', 'The Mac does not sleep, even with the lid closed, so Drain keeps working. Requires CT_ENABLE_KEEP_AWAKE=1 and the sudoers rule in src/awake.js.',
       `<input type="checkbox" name="keep-awake"${sched.jobs.drain.keepAwake ? ' checked' : ''}>`);
     $('#claim-grid').innerHTML = `
@@ -1723,30 +1774,80 @@ function readAgentSettings() {
   return { scheduler: jobs, claimConditions };
 }
 
-$('#scheduler-grid').addEventListener('click', async (e) => {
+const onceDialog = $('#run-once');
+const runConfirm = $('#run-confirm');
+const runCancel = $('#run-cancel');
+let previewToken, previewRequest;
+function planText(r) {
+  const labels = { review: 'Review & merge', verify: 'Verify', rework: 'Rework', coding: 'Coding', 'quota stop': 'Quota stop' };
+  const lines = [r.plan.length ? `${r.plan.length} planned actions` : 'No eligible actions'];
+  for (const item of r.plan) {
+    const pr = item.target ? ` #${item.target.pullRequestNumber} · ${item.target.head || 'unavailable'}` : '';
+    lines.push(`${labels[item.role ?? item.action]} · ${item.title} (${item.id.slice(0, 8)}) · ${item.repository ?? ''}${pr}`);
+  }
+  for (const b of r.blockers) lines.push(`New claims blocked · ${claimLabel(b.reason)}${b.value != null ? ` (${b.value}/${b.limit})` : ''}`);
+  for (const skip of r.skipped.slice(0, 20)) lines.push(`Skip ${skip.title} · ${claimLabel(skip.reason)}`);
+  if (r.skipped.length > 20) lines.push(`${r.skipped.length - 20} more skipped`);
+  return lines.join('\n');
+}
+
+async function previewOnce(confirming) {
+  const request = Symbol();
+  if (confirming) previewRequest = request;
+  const out = confirming ? $('#run-plan') : $('#dry-run-result');
+  if (confirming) {
+    previewToken = null;
+    runConfirm.disabled = true;
+    $('#run-error').textContent = '';
+    onceDialog.showModal();
+  }
+  out.hidden = false;
+  out.textContent = 'Checking eligible work…';
+  try {
+    const result = await api('POST', '/claim/dry-run', {});
+    if (confirming && request !== previewRequest) return;
+    out.textContent = planText(result);
+    if (confirming && onceDialog.open) {
+      previewToken = result.token;
+      runConfirm.disabled = !result.plan.length;
+    }
+  } catch (err) {
+    if (!confirming || request === previewRequest) out.textContent = err.message;
+  }
+}
+
+$('#dry-run').addEventListener('click', () => previewOnce(false));
+runCancel.addEventListener('click', () => onceDialog.close());
+onceDialog.addEventListener('cancel', e => { if (runCancel.disabled) e.preventDefault(); });
+runConfirm.addEventListener('click', async () => {
+  if (runConfirm.disabled || !previewToken) return;
+  runConfirm.disabled = runCancel.disabled = true;
+  try {
+    const { jobs } = await api('POST', '/scheduler/drain/run', { token: previewToken });
+    const { lastResult: r, lastError } = jobs.drain;
+    if (lastError) throw new Error(lastError);
+    const out = $('#dry-run-result');
+    out.hidden = false;
+    out.textContent = `Started · ${r.reviews.length} reviews · ${r.verifies.length} verifications · ${r.reworks.length} reworks · ${r.started.length} claims · ${r.quotaStops.length} quota stops`;
+    onceDialog.close();
+    await Promise.all([load(), loadRunner()]);
+  } catch (err) {
+    $('#run-error').textContent = err.message;
+  } finally {
+    runCancel.disabled = false;
+  }
+});
+$('#scheduler-grid').addEventListener('click', async e => {
   const job = e.target.closest('[data-run-job]')?.dataset.runJob;
   if (!job) return;
+  if (job === 'drain') return previewOnce(true);
   try {
-    const s = await api('POST', `/scheduler/${job}/run`, {});
-    showToast(`${job}: ${JSON.stringify(s.jobs[job].lastError ?? s.jobs[job].lastResult)}`);
+    const s = await api('POST', '/scheduler/checkup/run', {});
+    showToast(s.jobs.checkup.lastError ?? 'Check-up complete');
     await Promise.all([load(), loadRunner()]);
   } catch (err) {
     showToast(err.message);
   }
-});
-
-$('#dry-run').addEventListener('click', async () => {
-  const out = $('#dry-run-result');
-  try {
-    const r = await api('POST', '/claim/dry-run', {});
-    const lines = [r.candidate ? `Next: ${r.candidate.title} (${r.candidate.id.slice(0, 8)})` : `Nothing to start (${r.todo} todo)`];
-    for (const b of r.blockers) lines.push(`Blocked: ${b.reason}${b.state ? ` ${b.state}` : ''}${b.value != null ? ` ${b.value} / ${b.limit}` : ''}${b.message ? ` (${b.message})` : ''}`);
-    for (const s of r.skipped) lines.push(`Skip ${s.id.slice(0, 8)} ${s.title}: ${s.reason}${s.value != null ? ` ${s.value} / ${s.limit}` : ''}${s.repository ? ` ${s.repository}` : ''}${s.family ? ` ${s.family}` : ''}${s.env ? ` needs ${s.env}` : ''}`);
-    out.textContent = lines.join('\n');
-  } catch (err) {
-    out.textContent = err.message;
-  }
-  out.hidden = false;
 });
 function readSettingsForm() {
   const numOrNull = (v) => (v === '' ? null : Number(v));
@@ -1803,7 +1904,9 @@ settingsForm.addEventListener('submit', async (e) => {
   settingsForm.inert = true;
   try {
     const expected = settingsBaseline({ ...initialSettings, repositories: settings.repositories }, patch);
+    if (patch.scheduler?.drain?.enabled && !confirm('Enable automatic Drain? It can start coding, verification, rework and PR reviews that can push and merge.')) return;
     await api('PATCH', '/settings', { ...patch, expected });
+    dirtyNotice.hidden = true;
     showToast('Settings saved');
     loadRunner();
     await fillSettings();
@@ -1813,8 +1916,9 @@ settingsForm.addEventListener('submit', async (e) => {
     settingsForm.inert = false;
   }
 });
+$('#retry-settings').addEventListener('click', () => load());
 $('#cancel-settings').addEventListener('click', () => {
-  if (dirtyNotice.hidden || confirm('Discard unsaved settings?')) fillSettings();
+  if (dirtyNotice.hidden || confirm('Discard unsaved settings?')) { dirtyNotice.hidden = true; fillSettings(); }
 });
 
 $('#example-task').addEventListener('click', () => {
@@ -2393,7 +2497,7 @@ function showView() {
   });
   for (const v of VIEWS) $(`#view-${v}`).hidden = v !== view;
   $('.usage-wrap').hidden = !usageData.cards.length;
-  if (view === 'setting' && dirtyNotice.hidden) fillSettings();
+  if (view === 'setting' && dirtyNotice.hidden) settingsReload = true;
   if (view === 'kanban') boardNeedsRedraw = true;
 }
 
@@ -2417,9 +2521,10 @@ window.addEventListener('hashchange', () => {
 let refreshId = 0;
 let refreshing = false;
 let viewState = 'Connecting';
+let settingsReload = false, settingsUnavailable = false;
 function connection(state, refreshed = true) {
   viewState = state;
-  if (state === 'Online' && meta?.runnerEnabled && !runnerState) state = 'Degraded';
+  if (state === 'Online' && ((meta?.runnerEnabled && !runnerState) || (currentView() === 'setting' && settingsUnavailable))) state = 'Degraded';
   $('#connection').dataset.state = state.toLowerCase();
   if ($('#connection-state').textContent !== state) $('#connection-state').textContent = state;
   if (viewState === 'Online') {
@@ -2449,6 +2554,7 @@ async function load() {
 
 async function refreshView(id) {
   if (currentView() === 'setting') {
+    if (!settingsForm.inert && dirtyNotice.hidden && (settingsReload || settingsUnavailable)) await fillSettings();
     const usage = await api('GET', '/usage');
     if (id !== refreshId) return;
     usageData = usage;
@@ -2487,6 +2593,7 @@ async function refreshView(id) {
   }
   renderUsage(usageData);
   if (currentView() === 'control') {
+    if (meta.diagnosticsEnabled) refreshHealth();
     if (graphMode === '3d') await loadTools();
     if (id !== refreshId) return;
     renderControl();
@@ -2549,7 +2656,7 @@ $('#cr-timers').addEventListener('click', (e) => {
   const action = enableDrain ? 'Enable' : 'Disable';
   $('#drain-title').textContent = `${action} Drain?`;
   $('#drain-description').textContent = enableDrain
-    ? `Drain will try to claim Todo cards every ${fmtEvery(drain.intervalSec)}.`
+    ? `Drain can start coding, verification, rework and PR reviews every ${fmtEvery(drain.intervalSec)}. Agents can push and merge. Preview in Scheduler before enabling.`
     : 'Drain will stop automatically claiming Todo cards.';
   drainConfirm.textContent = action;
   drainError.textContent = '';
@@ -2776,7 +2883,29 @@ setInterval(() => { if (!document.hidden && !refreshing) load(); }, 5000);
 load();
 
 // Local diagnostics are read on demand so history does not add a polling loop.
+let lastHealthRead = 0;
+function showHealthWarning(warnings) {
+  const warning = $('#health-warning');
+  warning.hidden = !warnings.length;
+  warning.textContent = warnings.join(' · ');
+}
+async function refreshHealth() {
+  if (Date.now() - lastHealthRead < 15000) return;
+  lastHealthRead = Date.now();
+  try { showHealthWarning((await api('GET', '/health?summary=1')).alerts); }
+  catch { showHealthWarning(['Health information unavailable']); }
+}
+
+function drawTrend(hours) {
+  const points = hours.slice(0, 24).reverse();
+  const peak = Math.max(1, ...points.map(h => h.peakMb));
+  $('#health-chart').innerHTML = points.length ? `<p>Peak memory · last ${points.length} samples · high ${peak} MB</p>
+    <div class="trend-bars" aria-hidden="true">${points.map(h => `<i style="height:${100 * h.peakMb / peak}%"></i>`).join('')}</div>
+    <div class="trend-ends"><span>${points[0].peakMb} MB</span><span>Latest ${points.at(-1).peakMb} MB</span></div>` : '';
+}
+
 let auditCursor;
+let auditFilter = '';
 async function readOperations(before) {
   const status = $('#ops-status');
   const buttons = [$('#ops-refresh'), $('#ops-old'), $('#ops-new')];
@@ -2784,10 +2913,14 @@ async function readOperations(before) {
   for (const button of buttons) button.disabled = true;
   status.textContent = 'Reading service counters and history…';
   try {
+    const query = new URLSearchParams(auditFilter);
+    if (before) query.set('before', before);
     const [health, events] = await Promise.all([
-      api('GET', '/health'), api('GET', before ? `/audit?before=${before}` : '/audit'),
+      api('GET', '/health'), api('GET', `/audit?${query}`),
     ]);
     const { uptimeSec, rssMb, requests, errors, lagMs, hours, sampleFailed } = health;
+    showHealthWarning(health.alerts);
+    drawTrend(hours);
     $('#health-stats').innerHTML = [
       ['Uptime', fmtDur(uptimeSec * 1000)], ['Memory', rssMb + ' MB'], ['Requests', requests],
       ['Server errors', errors], ['Timer delay', lagMs + ' ms'],
@@ -2801,7 +2934,8 @@ async function readOperations(before) {
     list.replaceChildren(...events.map(event => {
       const row = document.createElement('li');
       const change = event.to && event.from !== event.to ? [event.from, event.to].filter(Boolean).join(' → ') : '';
-      const details = [event.taskId?.slice(0, 8), event.kind, change, event.fields?.join(', ')].filter(Boolean);
+      const changed = Object.entries(event.changes ?? {}).map(([name, [a, b]]) => `${name} ${a ?? 'default'} → ${b ?? 'default'}`);
+      const details = [event.taskId?.slice(0, 8), event.kind, event.reason, change, event.fields?.join(', '), ...changed].filter(Boolean);
       row.innerHTML = `<time>${esc(time(event.at))}</time><strong>${esc(event.actor)} · ${esc(event.action)}</strong><span>${esc(details.join(' · '))}</span>`;
       return row;
     }));
@@ -2818,6 +2952,12 @@ async function readOperations(before) {
     for (const button of buttons) button.disabled = false;
   }
 }
+$('#audit-filters').addEventListener('submit', e => {
+  e.preventDefault();
+  auditFilter = new URLSearchParams({ task: $('#audit-task').value.trim(), action: $('#audit-action').value }).toString();
+  readOperations();
+});
+$('#audit-filters').addEventListener('reset', () => { auditFilter = ''; readOperations(); });
 $('#operations').addEventListener('toggle', e => { if (e.target.open) readOperations(); });
 $('#ops-refresh').addEventListener('click', () => readOperations());
 $('#ops-new').addEventListener('click', () => readOperations());

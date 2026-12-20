@@ -15,11 +15,18 @@ function command(bin, args, cwd, input) {
   });
 }
 
+const ghBin = () => process.env.GH_BIN || join(homedir(), '.local', 'bin', 'gh');
+
+export async function mergeState({ repository, pullRequestNumber }) {
+  const raw = await command(ghBin(), ['pr', 'view', String(pullRequestNumber), '--repo', repository, '--json', 'number,state,headRefOid'], homedir());
+  return JSON.parse(raw);
+}
+
 // The server selects the worktree, repository, gates and PR. The caller supplies only the candidate SHA.
-export async function mergeReviewed({ task, profile, head, stillCurrent }, run = command) {
+export async function mergeReviewed({ task, profile, head, stillCurrent, beforeMerge }, run = command) {
   const { dir } = worktreeOf(profile.path, task.id);
   const git = (...args) => run('git', args, dir);
-  const gh = (...args) => run(process.env.GH_BIN || join(homedir(), '.local', 'bin', 'gh'), args, dir);
+  const gh = (...args) => run(ghBin(), args, dir);
   const target = [String(task.pullRequestNumber), '--repo', task.repository];
   const view = async fields => {
     const raw = await gh('pr', 'view', ...target, '--json', fields);
@@ -48,6 +55,7 @@ export async function mergeReviewed({ task, profile, head, stillCurrent }, run =
   if (await git('rev-parse', 'HEAD') !== head || await git('status', '--porcelain', '--', '.', ':!.context') || !stillCurrent()) {
     throw new Error('Reviewer, worktree or gates changed during the merge check.');
   }
+  beforeMerge?.();
   await gh('pr', 'merge', ...target, '--squash', '--match-head-commit', head);
   const result = await view('number,state,headRefOid');
   if (result.state !== 'MERGED' || result.number !== info.number || result.headRefOid !== head) {

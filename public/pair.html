@@ -12,8 +12,11 @@
 <main><h1>Agents Control</h1><p role="status">Connecting to the board…</p></main>
 <script type="module">
   const code = location.hash.slice(1);
+  const expired = location.search === '?expired';
   history.replaceState(null, '', '/pair');
-  try {
+  if (expired) {
+    document.querySelector('p').textContent = 'Access expired or was revoked. On the server, open Setting → Scheduler → Generate links. Open a new link on this device to reconnect.';
+  } else try {
     const result = await fetch('/api/auth/pair', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }),
     });
