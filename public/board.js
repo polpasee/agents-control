@@ -71,9 +71,10 @@ export function dropStatus(task, column) {
   return column.states.includes(task.status) ? null : column.states[0];
 }
 
-// A card's title with its 8-char id pill ahead of it; hovering the badge shows the full id.
+// Keep the title on its own line. Hover the short id for the full value.
 export function cardTitleHtml(t, esc) {
-  return `<div class="card-title"><span class="pill card-id" title="${esc(t.id)}">${esc(t.id.slice(0, 8))}</span> ${esc(t.title)}</div>`;
+  return `<div class="card-title">${esc(t.title)}</div>
+    <div class="card-repo"><span>${esc(t.repository || 'no repository')}</span><span class="pill card-id" title="${esc(t.id)}">${esc(t.id.slice(0, 8))}</span></div>`;
 }
 
 // The task dialog's heading: "Edit Task" followed by the 8-char id pill when editing a task with an id, else "New Task".

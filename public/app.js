@@ -1,6 +1,6 @@
 import { createBgTracker } from './bgtasks.js';
 import { stateTimes, shortModel, advanceLate } from './journey.js';
-import { controlModel, graphModel, quotaId, topologyTasks } from './control.js';
+import { attentionTasks, controlModel, graphModel, quotaId, quotaWarnings, topologyTasks } from './control.js';
 import { createTopology3D, centreShift } from './topology3d.js';
 import { SPACE, PHASE, phaseOf, progressOf, skyShadows } from './topology-theme.js';
 import { optionsHtml, keepStoredOption } from './select-options.js';
@@ -135,7 +135,6 @@ function cardHtml(t, i, merged) {
           : queue ? `<span class="pill ${t.status === 'verify' ? 'verifying' : 'reviewing'}" title="${t.status === 'verify' ? 'Holds a verification slot' : 'Holds the review slot; the cards marked Queue wait for it'}">${esc(queue)}</span>` : ''}
       </div>
       ${cardTitleHtml(t, esc)}
-      <div class="card-repo">${esc(t.repository || 'no repository')}</div>
       <div class="card-journey${t.status === 'todo' || t.status === 'done' ? '' : ' live'}">${journeyHtml(t)}</div>
       ${m.groups.length ? `<div class="card-metrics">
         <span>◆ ${fmtTokens(m.tokens.total)}</span>
@@ -583,7 +582,63 @@ function renderUsage(usage) {
 const crTime = (t) => new Date(t).toLocaleTimeString([], { hour12: false });
 const crPct = (p) => (p === null ? '—' : `${Math.round(p)}%`);
 
+const attentionToggle = $('#attention-toggle');
+const attentionList = $('#attention-list');
+const claimLabels = {
+  'MAX-PARALLEL': 'all coding agents busy', 'CODING-FULL': 'coding slots full', 'QUEUE-HOLD': 'queue on hold',
+  'NO-NEW-CLAIMS': 'new claims disabled', 'CLAIM-BUDGET': 'claim budget exhausted', 'DISK-LOW': 'low disk space',
+  'LOAD-HIGH': 'high system load', 'NO-REPO-PROFILE': 'repository not configured', 'REPO-NOT-ALLOWED': 'repository excluded',
+  'BELOW-MIN-PRIORITY': 'below minimum priority', 'FAMILY-CAP': 'model limit reached', 'AUTHMODE-NOENV': 'API key missing',
+  'MAIN-RED': 'failing main branch', 'QUOTA-DRAIN': 'quota threshold reached', 'QUOTA': 'quota limit reached',
+};
+const claimLabel = reason => claimLabels[reason] ?? reason.toLowerCase().replaceAll('-', ' ');
+function renderAttention() {
+  const runner = runnerState?.runner;
+  const rows = attentionTasks(tasks, runsByTask, runner?.alerts);
+  const expanded = attentionToggle.getAttribute('aria-expanded') === 'true';
+  attentionToggle.hidden = rows.length <= 3;
+  attentionToggle.textContent = expanded ? 'Show less' : `Show all ${rows.length}`;
+  $('#attention-count').textContent = rows.length;
+  const html = rows.slice(0, expanded ? rows.length : 3).map(({ task, rank, label, detail }) => `
+    <button type="button" data-task="${esc(task.id)}" class="attention-task">
+      <span class="attention-reason ${rank === 1 || rank === 2 ? 'urgent' : ''}">${esc(label)}</span>
+      <strong>${esc(task.title)}</strong>
+      <span class="attention-detail" title="${esc(detail)}">${esc(detail)}</span>
+      <span aria-hidden="true">→</span>
+    </button>`).join('');
+  const focused = attentionList.contains(document.activeElement) && document.activeElement.dataset.task;
+  attentionList.innerHTML = html;
+  if (focused) attentionList.querySelector(`[data-task="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+
+  const notes = [];
+  if (meta.runnerEnabled && !runner) notes.push('Runner data unavailable');
+  if (runner) {
+    const quota = quotaWarnings(runner.quota ?? [], runnerState.conditions);
+    if (quota.length) notes.push(`Quota · ${quota.join(', ')}`);
+    if (tasks.some(t => t.status === 'todo')) {
+      const blocked = runner.claim?.blockers ?? [];
+      if (!runnerState.scheduler.jobs.drain.enabled) notes.push('Automatic claiming is off');
+      else if (blocked.length) notes.push(`Claims blocked · ${blocked.map(b => claimLabel(b.reason)).join(', ')}`);
+      const skipped = Object.entries(runner.claim?.skipped ?? {}).filter(([reason]) => !['HOLD', 'LAST-RUN-FAILED'].includes(reason));
+      if (skipped.length) notes.push(`Skipped · ${skipped.map(([reason, n]) => `${claimLabel(reason)} ×${n}`).join(', ')}`);
+    }
+  }
+  $('#attention-info').hidden = !notes.length;
+  $('#attention-info').innerHTML = notes.map(note => `<span>${esc(note)}</span>`).join('');
+}
+
+attentionToggle.addEventListener('click', () => {
+  attentionToggle.setAttribute('aria-expanded', String(attentionToggle.getAttribute('aria-expanded') !== 'true'));
+  renderAttention();
+});
+attentionList.addEventListener('click', e => {
+  const id = e.target.closest('[data-task]')?.dataset.task;
+  const task = tasks.find(t => t.id === id);
+  if (task) openDialog(task);
+});
+
 function renderControl() {
+  renderAttention();
   const m = controlModel(tasks, usageData, Date.now());
   // Top right in the graph's frame: 3D | 2D, and in 3D which tool calls to draw.
   const seg = (attr, value, label, on) => `<button type="button" data-${attr}="${value}" aria-pressed="${on}">${label}</button>`;
@@ -1050,9 +1105,37 @@ function buildForm() {
   $('#role-grid').innerHTML = ROLES.map(([role, label]) => `
     <label>${label} Model<select name="${role}Model">${modelOptions}</select></label>
     <label>Effort<select name="${role}Effort">${effortOptions}</select></label>`).join('');
+  for (const [role, label] of ROLES) {
+    form.elements[`${role}Model`].options[0].text = role === 'coding' ? 'Claude default' : 'Opus 5.5';
+    const effort = form.elements[`${role}Effort`];
+    effort.options[0].text = 'Default';
+    effort.setAttribute('aria-label', `${label} effort`);
+  }
 }
 
 const NEW_TASK_DEFAULTS = { priority: 'normal', verificationModel: 'claude-opus-5-5', verificationEffort: 'medium', prModel: 'claude-opus-5-5' };
+
+function renderAgentSummary() {
+  const fields = form.elements;
+  const pr = fields.prModel.value.toLowerCase().replace(/^.*[/:]/, '');
+  const fallback = pr && !/^(claude|opus|sonnet|haiku|fable|agy-(opus|sonnet))\b/.test(pr);
+  $('#review-fallback').hidden = !fallback;
+  if (!meta.runnerEnabled && !$('#agent-settings').open) {
+    $('#agent-summary').textContent = 'Agents off. Settings are saved for later.';
+    return;
+  }
+  $('#agent-summary').innerHTML = ROLES.map(([role, label]) => {
+    const useDefault = role === 'pr' && fallback;
+    const selected = fields[`${role}Model`].value;
+    const model = (!useDefault && selected) || NEW_TASK_DEFAULTS[`${role}Model`] || 'Claude default';
+    const effort = useDefault ? '' : fields[`${role}Effort`].value || (role === 'verification' && !selected ? NEW_TASK_DEFAULTS.verificationEffort : '');
+    const name = model.replace(/^claude-\w+-(\d+)-(\d+)$/, (_, major, minor) => `${badgeModel(model)} ${major}.${minor}`);
+    const level = effort ? ` · ${effort}` : model === 'Claude default' ? '' : ' · default effort';
+    return `<span><b>${label}</b> ${esc(name + level)}${useDefault ? ' (fallback)' : ''}</span>`;
+  }).join('');
+}
+$('#role-grid').addEventListener('change', renderAgentSummary);
+$('#agent-settings').addEventListener('toggle', renderAgentSummary);
 const FORM_FIELDS =['title', 'repository', 'priority', 'description', ...ROLES.flatMap(([r]) => [`${r}Model`, `${r}Effort`])];
 const taskValues = () => Object.fromEntries((editingId ? [...FORM_FIELDS, 'status'] : FORM_FIELDS).map(f => [f, form.elements[f].value]));
 let originalTask, initialValues;
@@ -1092,6 +1175,8 @@ function openDialog(task) {
     form[f].value = v;
   }
   $('#move-field').hidden = !task;
+  $('#agent-settings').open = false;
+  renderAgentSummary();
   form.elements.status.value = task?.status ?? 'todo';
   originalTask = Object.fromEntries([...FORM_FIELDS, 'status'].map(f => [f, task?.[f] ?? '']));
   initialValues = taskValues();
@@ -2075,6 +2160,7 @@ async function loadRunner() {
     runnerState = null;
   }
   if (!$('#getting-started').hidden) renderWelcome();
+  if (currentView() === 'control') renderAttention();
   renderRunner();
 }
 

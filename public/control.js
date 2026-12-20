@@ -1,12 +1,45 @@
 // What the Control Room shows, worked out from the board's tasks and the Token Checkup:
 // a node per active task, the workers behind them, the next in the queue, a log of moves.
 import { stateTimes, WORK_STATES } from './journey.js';
+import { onHold } from './board.js';
 
 const PRIORITIES = ['critical', 'high', 'normal', 'low'];
 const QUEUE_SHOWN = 5;
 const LOG_SHOWN = 12;
 
 const byPriorityThenAge = (a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority) || a.createdAt.localeCompare(b.createdAt);
+
+// A question often carries a HOLD line and a failed run too. Show the most useful reason once.
+export function attentionTasks(tasks, latest, alerts = []) {
+  const rows = [];
+  for (const task of tasks) {
+    const run = latest.get(task.id);
+    const alert = alerts.find(a => a.taskId === task.id);
+    const add = (rank, label, detail) => rows.push({ task, rank, label, detail });
+    if (task.status === 'done') {
+      if (task.lastError?.startsWith('cleanup ')) add(2, 'Cleanup failed', task.lastError);
+    } else if (task.needsInput) add(0, 'Needs input', task.needsInput.question);
+    else if (alert) add(1, alert.kind, alert.message);
+    else if (run?.status === 'failed') add(2, 'Run failed', run.error || 'Review the latest run');
+    else if (run?.status === 'paused') add(3, 'Paused', 'Open the log to review or resume');
+    else if (onHold(task)) add(4, 'On hold', 'Review the HOLD line in the description');
+    else if (task.status === 'todo' && run?.status === 'stopped') add(4, 'Stopped', 'Review the last run before retrying');
+  }
+  return rows.sort((a, b) => a.rank - b.rank || byPriorityThenAge(a.task, b.task));
+}
+
+export function quotaWarnings(quota, { quotaDrainPercent: drain, quotaMaxPercent: skip, quotaStopPercent: stop }) {
+  const warnings = [];
+  for (const { family, percent, state, authMode } of quota) {
+    if (authMode === 'api-key') continue;
+    if (state === 'unknown' || state === 'stale') {
+      if (drain != null || skip != null) warnings.push(`${family} ${state}`);
+    } else if (percent != null && ((drain != null && percent > drain) || (skip != null && percent >= skip) || (stop != null && percent >= stop))) {
+      warnings.push(`${family} ${Math.round(percent)}%`);
+    }
+  }
+  return warnings;
+}
 
 // The Token Checkup card a model draws its quota from.
 export function quotaId(model) {

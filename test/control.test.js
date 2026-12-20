@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { controlModel, quotaId, graphModel, GRAPH_MAX_TASKS, topologyTasks } from '../public/control.js';
+import { attentionTasks, controlModel, quotaId, quotaWarnings, graphModel, GRAPH_MAX_TASKS, topologyTasks } from '../public/control.js';
 
 const MIN = 60_000;
 const t0 = Date.parse('2026-10-30T03:00:00Z');
@@ -144,4 +144,38 @@ test('graphModel keeps at most GRAPH_MAX_TASKS cards and says how many are hidde
   const g = graphModel(many, []);
   assert.equal(g.tasks.length, GRAPH_MAX_TASKS);
   assert.equal(g.hidden, 3);
+});
+
+test('attention shows one reason per task, with owner questions first and only the latest run', () => {
+  const cards = [
+    task('Held', 'todo', [['todo', 0]], { description: 'HOLD' }),
+    task('Completed', 'done', [['done', 1]]),
+    task('Retrying', 'implement', [['implement', 0]]),
+    task('Question', 'todo', [['todo', 1]], { description: 'HOLD', needsInput: { question: 'Which style?' } }),
+    task('Review', 'pr', [['pr', 1]]),
+    task('Failed', 'verify', [['verify', 0]]),
+    task('Cleanup', 'done', [['done', 2]], { lastError: 'cleanup failed' }),
+  ];
+  const latest = new Map(cards.map(c => [c.id, { status: 'failed' }]));
+  latest.set(cards[2].id, { status: 'running' });
+  latest.delete(cards[0].id);
+  const alerts = [{ taskId: cards[4].id, kind: 'PR-STALE', message: 'No reviewer' }];
+  const rows = attentionTasks(cards, latest, alerts);
+  assert.deepEqual(rows.map(r => r.task.title), ['Question', 'Review', 'Failed', 'Cleanup', 'Held']);
+  assert.equal(rows[0].detail, 'Which style?');
+  assert.equal(rows[1].detail, 'No reviewer');
+  assert.deepEqual(attentionTasks([], latest, alerts), []);
+});
+
+test('attention follows the configured quota thresholds, excluding API keys and disabled limits', () => {
+  const quota = [
+    { family: 'codex', percent: 80, state: 'ok' },
+    { family: 'claude', percent: 90, state: 'ok' },
+    { family: 'agy-gemini', percent: 99, authMode: 'api-key' },
+  ];
+  assert.deepEqual(quotaWarnings(quota, { quotaDrainPercent: 80 }), ['claude 90%']);
+  assert.deepEqual(quotaWarnings(quota, { quotaMaxPercent: 80 }), ['codex 80%', 'claude 90%']);
+  assert.deepEqual(quotaWarnings(quota, { quotaStopPercent: 90 }), ['claude 90%']);
+  assert.deepEqual(quotaWarnings(quota, {}), []);
+  assert.deepEqual(quotaWarnings([{ family: 'codex', state: 'stale', percent: 96 }], { quotaMaxPercent: 90 }), ['codex stale']);
 });

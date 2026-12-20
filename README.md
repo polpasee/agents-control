@@ -104,9 +104,13 @@ Search by title, description, task ID or repository. Combine repository, priorit
 On phones the board opens as a list. Tap a status to see that group or use the layout button to switch back to columns.
 The header shows the last successful refresh. During a connection failure, existing cards stay visible and the page retries automatically.
 
+Use **Advanced agent settings** to review or change the model and effort for each role. The summary shows the defaults and flags PR review fallback. Collapsing the section keeps your selections.
+
 The board turns that into per-step cost, wall time, cache hit rate and a bottleneck marker.
 Each card shows its journey: a bar and a row per working state with the time spent there (from
 `statusHistory`, the open state keeps counting) and the model:effort of that state's steps.
+In **Control Room**, **Needs attention** lists questions, stalled agents, failed runs, paused work and holds above the topology. Select an entry to open its task. Quota warnings follow your scheduler thresholds.
+
 The **Control Room** tab is a terminal-style view of the same data: a node per task that
 left todo (state, elapsed time, who works it, tokens, a 5-step progress strip), the workers behind
 them with their quota, the next todos in the queue, a log of moves between states and the totals. Select the Drain-Task timer in the toolbar to confirm

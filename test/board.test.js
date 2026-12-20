@@ -104,18 +104,19 @@ test('a card is on hold when a description line starts with HOLD', () => {
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-test('card title shows the 8-char id pill before the title, with full id in title attribute', () => {
+test('card title leads the 8-char id, with full id in title attribute', () => {
   const id = 'abcd1234-1111-2222-3333-444444444444';
-  const html = cardTitleHtml({ id, title: 'Fix login' }, esc);
-  assert.equal(html, `<div class="card-title"><span class="pill card-id" title="${id}">abcd1234</span> Fix login</div>`);
+  const html = cardTitleHtml({ id, title: 'Fix login', repository: 'demo/web' }, esc);
+  assert.match(html, /<div class="card-title">Fix login<\/div>\s*<div class="card-repo"><span>demo\/web<\/span>/);
   assert.match(html, new RegExp(`title="${id}">abcd1234</span>`));
-  assert.ok(html.indexOf('<span class="pill card-id"') < html.indexOf('Fix login'));
+  assert.ok(html.indexOf('Fix login') < html.indexOf('<span class="pill card-id"'));
 });
 
 test('card title escapes HTML characters in the id and title', () => {
   const id = '<"a&b>-1111-2222';
-  const html = cardTitleHtml({ id, title: '<b>&"' }, esc);
-  assert.equal(html, '<div class="card-title"><span class="pill card-id" title="&lt;&quot;a&amp;b&gt;-1111-2222">&lt;&quot;a&amp;b&gt;-1</span> &lt;b&gt;&amp;&quot;</div>');
+  const html = cardTitleHtml({ id, title: '<b>&"', repository: '<demo>' }, esc);
+  assert.ok(html.includes('<div class="card-title">&lt;b&gt;&amp;&quot;</div>'));
+  assert.ok(html.includes('<span>&lt;demo&gt;</span><span class="pill card-id" title="&lt;&quot;a&amp;b&gt;-1111-2222">&lt;&quot;a&amp;b&gt;-1</span>'));
 });
 
 test('dialog title shows the 8-char id pill after Edit Task, with full id in title attribute', () => {
