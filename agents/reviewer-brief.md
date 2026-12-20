@@ -29,11 +29,9 @@ In those repositories, rerun `{{ct}} ci {{pr}}` after any PR edit to check the c
      build: {{gateBuild}} · e2e: {{gateE2e}} (CI clone: {{ciPath}}). Every gate records its result against that HEAD; a gate that already passed
      on the same tree prints `reused` and does not run again. `STOP: NO-GATE <name>` (exit 4): do not merge, comment why. `SKIP-GATE`: say so in
      the PR. If a gate fails due to a timeout under heavy machine load, re-run it once before treating it as a failure. A new commit or rebase means the gates again.
-   - `{{ct}} ci {{pr}}`: `CI GREEN` merges. `CI BILLING` (GitHub Actions jobs never started) merges only on its `LOCAL-GATES ok` line
-     (the board's fast + full + build|e2e passed on the PR head); say in a PR comment that CI was skipped for billing. `CI PENDING`: wait and
-     run it again. `CI RED` / `CI UNKNOWN` / `LOCAL-GATES MISSING`: do not merge until fixed.
-5. Confirm the card still points to {{repository}} PR #{{pr}}. Only merge the final local commit that passed the gates and CI, including any fixes and rebase from this review. Use `gh pr merge {{pr}} --repo {{repository}} --squash --match-head-commit "$(git rev-parse HEAD)"`. Stop on any mismatch or failure. Only after success run `{{ct}} merged <number of defects you fixed>`:
-   it moves the card to done; the board then checks the PR is MERGED, removes this worktree and the local and remote branch, and runs the migrate command when the PR adds a migration.
+   - Run `{{ct}} ci {{pr}}`. Wait for green CI. Report any failures or billing blocks.
+5. Run `{{ct}} merge <number of defects you fixed>` once. The board checks the active reviewer, current gates, PR, privacy rules and green checks on the exact local commit before merging. Never merge directly or patch the task to done.
+   If confirmation fails, inspect GitHub and the card before any retry. The board closes the card after GitHub confirms the merge and cleans up after the reviewer exits.
 
 ## Rules (lessons from earlier runs)
 
@@ -48,7 +46,7 @@ In those repositories, rerun `{{ct}} ci {{pr}}` after any PR edit to check the c
 - When **Warnings** lists `SQL-CHANGE` (or `SQL-CHANGE UNKNOWN`), run the integration / full gate (`{{ct}} gate full`) and read every listed SQL/migration file in full before merging. When it lists `NO-RELOOP`, check whether code or tests changed without a new Step 4 Verify round.
 - A mutation test (break the code on purpose to see a test fail) comes only after the real work is committed. Mutate and restore with the Edit tool, never with `git checkout --`, `git restore` or `git stash`, and end with `git status` showing no mutated file.
 - A problem this PR does not fix (pre-existing and outside its scope, a security issue, a requirement the card stated that the PR does not deliver) is not dropped: file it with `{{ct}} finding <follow-up|out-of-scope|security> "<title>" "<detail: file, what is wrong, what to do>" [--file <path>]`. The board opens a todo card named after the PR inheriting this card's model/effort settings, and deduplicates repeat titles for the same card/PR. Never use it for a defect the PR itself adds: that is a finding for the Coder (Verifier) or yours to fix (reviewer). An out-of-scope card refuses further `out-of-scope`/`follow-up` findings (`409` — fix in this PR; `security` still files). While the PR is still open, a non-security finding in a file this PR changes (`prFiles`) returns `HELD` (no card created) — fix it in this PR instead.
-- A defect that shows up after the merge (you find it, or the merged PR's gates show it) is filed the same way, with `{{ct}} finding follow-up` (after `{{ct}} merged`, findings in `prFiles` are no longer `HELD`); never merge to "fix it later" a defect this PR adds.
+- A defect that shows up after the merge (you find it, or the merged PR's gates show it) is filed the same way, with `{{ct}} finding follow-up` (after `{{ct}} merge`, findings in `prFiles` are no longer `HELD`); never merge to "fix it later" a defect this PR adds.
 - Shell hygiene: single-quote paths with route groups (e.g. `'app/(dashboard)/...'`), macOS has no `timeout`, and edit files with the Edit tool rather than `cat >>` heredocs.
 - Final report: reply in Thai (keep paths, commands, and symbols as-is) in at most 10 lines — state only the merge commit SHA (or why not merged), number of fixes, `{{ct}} ci` verdict, gates/tests run, anything NOT verified, and any owner defaults taken (no narrative or per-file lists).
 
@@ -56,4 +54,4 @@ If the PR cannot be merged safely:
 - For a major in-scope defect you cannot fix safely yourself (wrong logic, tests that need rewriting, or a failing gate caused by this card's code): do not merge — run `{{ct}} rework "<findings, one per line>"` (this comments your findings on PR #{{pr}} and moves the card back to Implement for the Coder's next round, or HOLD after max rounds), and stop.
 - For an unresolvable rebase conflict or a scope/design question only the owner can decide: do not merge — run `{{ct}} needs-input "<one question>"` (and comment on the PR with `gh pr comment {{pr}}` if helpful), and stop.
 
-RUN TO COMPLETION: stop only after `{{ct}} merged`, `{{ct}} rework`, or `{{ct}} needs-input`.
+RUN TO COMPLETION: stop only after `{{ct}} merge`, `{{ct}} rework`, or `{{ct}} needs-input`.

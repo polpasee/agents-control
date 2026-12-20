@@ -100,6 +100,8 @@ and agents report every step they run (model, effort, tokens, time, review score
 The board shows five columns: Todo, In Coding Progress (Explore, Plan, Implement), Verification,
 PR/Merge and Completed. A card in a merged column carries a badge with its state.
 
+Choose **Try an example** on an empty board to preview an editable task. Leave the repository blank for manual tracking. The setup checklist in **Setting** shows how many repositories have both required test commands.
+
 Search by title, description, task ID or repository. Combine repository, priority and model filters to narrow the results. Model matches any of the three roles. Slot limits still count every active card.
 On phones the board opens as a list. Tap a status to see that group or use the layout button to switch back to columns.
 Scroll the list to move the header out of view. Tap **Timers** to inspect scheduled jobs or **Token Checkup** for quota details.
@@ -136,6 +138,21 @@ the average cost of the Implement step, and charts the merged PRs per day of eve
 
 </details>
 
+## Operations
+
+Open **Control Room → Server health & change history** on the local machine. Refresh on demand to see uptime, memory, completed requests, server errors and the delay of the most recent one-minute timer. Hourly SQLite samples retain request and error totals and the peak memory and timer delay for up to 30 days. Sleep or a busy event loop can delay sampling. Gaps can indicate downtime. Process counters reset on restart.
+
+History records task edits, state transitions, deletes, restores, run transitions and settings sections. The most recent 5,000 events are retained with pruning every 100 events. Sources distinguish the local interface, the board CLI, scheduled work and phone requests. They describe the request channel, not an authenticated human identity. This local history can be changed by someone with database access. No previous history is reconstructed.
+
+The board requests fresh data when the tab returns to the foreground. Hidden tabs pause dashboard polling. Idle task lists, runs and settings support conditional reads. Each column renders 40 cards at a time. Search and counts cover the entire board.
+
+Run repeatable checks against an isolated in-memory board with synthetic data. The load check accepts a card count, client count and rounds per client. It measures the initial snapshot and conditional reads, then races edits against one version. The soak check accepts a duration in seconds and reports memory and errors. Neither starts an agent.
+
+```sh
+node scripts/load.mjs 10000 32 20
+node scripts/soak.mjs 125
+```
+
 ## API
 
 The **API** sub-tab of the **Setting** tab in the app documents the same API for agents: the workflow states, a copy-paste
@@ -146,12 +163,15 @@ derived `metrics` object (see below).
 
 | Method | Path | Body |
 |---|---|---|
+| `GET` | `/api/health` | Local process counters and hourly samples |
+| `GET` | `/api/audit?before=…` | Local history in pages of 50. Omit the cursor for the newest events. |
 | `GET` | `/api/tasks` | |
 | `POST` | `/api/tasks` | task fields, `title` required |
 | `GET` | `/api/tasks/:id` | |
 | `PATCH` | `/api/tasks/:id` | any task fields. A new `status` is appended to `statusHistory`. Optional `expected` maps fields to their original values. A mismatch returns `409` without saving. |
 | `DELETE` | `/api/tasks/:id?updatedAt=…` | Send the version from the opened card to reject stale deletes. Scored runs remain in Performance. |
 | `POST` | `/api/tasks/:id/restore` | Send `{ deletedAt }` from the deletion's `X-Deleted-At` header within 15 seconds. Restores the card if space permits. Stopped agents stay stopped. |
+| `POST` | `/api/tasks/:id/merge` | Local active reviewer only. Send `{ agentId, head, reviewerDefects }` via `ct merge`. |
 | `POST` | `/api/tasks/:id/run` | Retry a Todo card under the Start checks, allowing a previously failed or stopped run. |
 | `GET` | `/api/tasks/:id/review-target` | Inspect the open PR's repository, number and commit before manual review. |
 | `POST` | `/api/tasks/:id/review` | Send the confirmed `{ repository, pullRequestNumber, head }`. A changed or unavailable target returns 409. |
@@ -213,7 +233,9 @@ after a merge that added migrations, or null). `GET` returns all five keys for e
 - Per-step gates: Step 3 (Coder) runs `quick` and `fast` on the final commit (never `full`); Step 4 (Verifier) runs `quick`/`fast` once on the SHA it approves (never `full`, `build` or `e2e`) and checks the approved SHA is pushed; Step 5 (PR Review Agent) runs `fast`, `full` and ONE of `e2e` (a behaviour change) or `build`, never both. No agent may bypass pre-push hooks (`--no-verify`, `SKIP_FULL_GATE`).
 - `ct complete-nopr "<evidence>"`: from Steps 1–3 (`explore`–`implement`), lets the claim-holding Coder finish a card that needs no code change with concrete evidence (`result: "No PR needed: …"`, `summary`, moves directly to `done`, releases the claim, ends the run cleanly, and removes the worktree and local branch when it has no commits and no uncommitted changes).
 - `ct rework "<findings>"`: from Step 5, comments findings on the PR and sends the card back to `implement` (or `HOLD` after `maxRounds`) for the Coder's next round; on the next PASS the Verifier reuses the existing PR. `ct needs-input "<question>"` remains available for unresolvable conflicts or owner decisions.
-- `ct ci <pr>`: the PR's checks — `CI GREEN`; `CI PENDING` / `RED` / `UNKNOWN` (no checks is never a pass) block the merge; `CI BILLING` (every failed check's failure annotations are GitHub's billing sentence: the jobs never started) merges only when the card records passing, clean `fast`, `full` and `build` or `e2e` gates on the PR's head (`LOCAL-GATES ok`).
+- `ct ci <pr>` reports the current checks. A billing block can still display local gate results for diagnosis. Only green CI permits automated merging.
+- `ct merge <defects fixed>` replaces `ct merged`. The active local reviewer requests a squash merge. The server checks the configured commands and clean gate records on the final local SHA, the open PR, GitHub readiness and a successful CI result. In repositories using privacy hooks it checks live PR text again. A changed head is rejected by GitHub. The card moves to Completed only after GitHub confirms the merge. Inspect GitHub before retrying an interrupted request.
+- Treat agents and their CLI credentials as trusted. These checks govern board-initiated merges. Keep branch protection enabled to govern writes made directly to the hosting service.
 - `ct overlap` lists other open PRs that touch this branch's files; `ct push` pushes with `--force-with-lease` under the heavy lock. The reviewer brief's Step 5 rebases onto the base, renumbers a clashing drizzle migration, pushes, then runs the gates again.
 - **Reviewer warnings (`src/warnings.js`, `agents/reviewer-brief.md`):** the PR Review Agent's brief carries a **Warnings** header with `SQL-CHANGE <id8>: <files>: integration run required` when `gh pr diff` touches `drizzle/` or adds SQL/query lines in non-test code (`SQL-CHANGE UNKNOWN <id8>` when the diff cannot be read — requires running the full/integration gate and reading those files in full), and `NO-RELOOP <id8>` when the only scored Step 4 Verifier round is below `passScore` or a Step 3 Implement run ended after the last scored Step 4 round.
 

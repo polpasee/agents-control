@@ -1,3 +1,4 @@
+import { operations } from './operations.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -314,6 +315,10 @@ export function openStore(path) {
     if (released) promote(now);
   };
 
+  const instance = randomUUID();
+  const version = db.prepare('SELECT total_changes() AS writes, data_version AS version FROM pragma_data_version');
+  db.exec("CREATE INDEX IF NOT EXISTS runs_task ON runs(json_extract(data, '$.taskId'))");
+  const taskRuns = db.prepare("SELECT data FROM runs WHERE json_extract(data, '$.taskId') = ?");
   const selectRuns = db.prepare('SELECT data FROM runs');
   const upsertRun = db.prepare('INSERT INTO runs (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data');
   // The log streams poll these every 500ms: filter in SQL rather than parse every run.
@@ -340,6 +345,11 @@ export function openStore(path) {
   };
 
   return {
+    ...operations(db),
+    revision() {
+      const { writes, version: other } = version.get();
+      return `${instance}-${writes}-${other}`;
+    },
     // Synchronous only. Reserve the writer before reading values used for a conditional edit.
     transaction(write) {
       db.exec('BEGIN IMMEDIATE');
@@ -400,10 +410,10 @@ export function openStore(path) {
         if (profile === null) delete nextRepositories[name];
         else nextRepositories[name] = repositoryProfile(name, profile);
       }
-      writeSetting('limits', { ...getLimits(), ...limits });
-      writeSetting('repositories', nextRepositories);
-      writeSetting('models', { ...getModels(), ...models });
-      writeSetting('authModes', { ...getAuthModes(), ...authModes });
+      if (input.limits) writeSetting('limits', { ...getLimits(), ...limits });
+      if (input.repositories) writeSetting('repositories', nextRepositories);
+      if (input.models) writeSetting('models', { ...getModels(), ...models });
+      if (input.authModes) writeSetting('authModes', { ...getAuthModes(), ...authModes });
       if (input.queueLimit !== undefined) writeSetting('queueLimit', input.queueLimit);
       promote();
       return getSettings();
@@ -571,7 +581,7 @@ export function openStore(path) {
     saveRun: (run) => (upsertRun.run(run.id, JSON.stringify(run)), run),
     getRun: (id) => { const r = selectRun.get(id); return r ? readRun(r) : null; },
     listActiveRuns: () => newestFirst(selectActiveRuns.all().map(readRun)),
-    listRuns: (taskId) => allRuns().filter((r) => !taskId || r.taskId === taskId),
+    listRuns: taskId => taskId ? newestFirst(taskRuns.all(taskId).map(readRun)) : allRuns(),
 
     // The holder of a claim asks for the next working state and the board moves the card. When that state is full
     // the card still moves, queued (queuedAt): it holds no slot until promote() gives it the next free one.

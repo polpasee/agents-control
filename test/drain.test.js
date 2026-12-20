@@ -30,14 +30,14 @@ after(() => {
 });
 
 // A board of its own with a git repository registered as org/app, a sleeping fake agent and fixed load/disk probes.
-// An agent that walks its step: Coder -> ct verify, Verifier -> ct verdict 9 + ct pr, reviewer -> ct merged.
+// An agent that walks its step: Coder -> ct verify, Verifier -> ct verdict 9 + ct pr, reviewer -> ct merge.
 const FLOW = `#!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const args = process.argv.slice(2);
 const brief = readFileSync(args[args.indexOf('-p') + 1].split(' ')[1], 'utf8');
 const ct = (...a) => execFileSync(process.execPath, [process.env.CT_BIN, ...a], { encoding: 'utf8' });
-if (brief.includes('# PR Review Agent brief')) ct('merged', '0');
+if (brief.includes('# PR Review Agent brief')) ct('merge', '0');
 else if (brief.includes('# Verifier brief')) { ct('verdict', '9', 'fine'); ct('pr', '12', 'flow'); }
 else { ct('advance'); ct('advance'); ct('verify'); }
 `;
@@ -55,7 +55,7 @@ async function board({ probes = { load: () => 1, freeDiskGb: () => 500, heavyLoc
   store.updateSettings({ repositories: { 'org/app': { path: repo } } });
   process.env.CT_BIN = join(import.meta.dirname, '..', 'bin', 'ct');
   let port;
-  const runner = createRunner(store, { claudeBin: bin, codexBin: bin, agyBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 100, usage, probes: { prHead: () => 'a'.repeat(40), prDiff: () => '', ...probes }, env, boardUrl: () => `http://localhost:${port}` });
+  const runner = createRunner(store, { claudeBin: bin, codexBin: bin, agyBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 100, usage, probes: { mergeReviewed: async () => {}, prHead: () => 'a'.repeat(40), prDiff: () => '', ...probes }, env, boardUrl: () => `http://localhost:${port}` });
   const scheduler = createScheduler(store, { checkup: () => runner.tick(), drain: () => runner.drain() }, { autoStart: false });
   const server = createServer(store, usage, { get: () => ({}) }, runner, scheduler);
   servers.push(server);
@@ -301,7 +301,7 @@ test('manual retry respects parallel, load, disk, quota and hold checks', async 
 
 test('review binds the displayed repository, PR and open head to the reviewer', async t => {
   let head = 'a'.repeat(40);
-  const { store, call, stopAll } = await board({ probes: { prHead: () => head } });
+  const { store, call, stopAll } = await board({ probes: { mergeReviewed: async () => {}, prHead: () => head } });
   t.after(stopAll);
   const { id } = store.create({ title: 'Sample', status: 'pr', repository: 'org/app', pullRequestNumber: 10 });
   const path = `/tasks/${id}/review`;
@@ -320,7 +320,7 @@ test('review binds the displayed repository, PR and open head to the reviewer', 
   assert.equal(result.status, 201);
   const brief = readFileSync(result.body.briefPath, 'utf8');
   assert.match(brief, new RegExp(head));
-  assert.match(brief, /--match-head-commit/);
+  assert.match(brief, /ct merge /);
   for (const patch of [{ repository: 'other/app' }, { pullRequestNumber: 11 }, { status: 'todo' }]) {
     assert.equal((await call('PATCH', `/tasks/${id}`, patch)).status, 409);
   }
@@ -360,7 +360,8 @@ test('manual completion and deletion reject running and paused agents', async ()
     assert.equal(store.get(id).status, 'pr');
   }
   store.saveRun({ ...run, status: 'running' });
-  assert.equal((await call('PATCH', path, { status: 'done', agentId: run.agentId })).status, 200);
+  assert.equal((await call('PATCH', path, { status: 'done', agentId: run.agentId })).status, 409);
+  assert.equal(store.get(id).status, 'pr');
   assert.equal((await call('DELETE', path)).status, 409);
   store.saveRun({ ...run, status: 'exited' });
   assert.equal((await call('DELETE', path)).status, 204);
@@ -966,4 +967,24 @@ process.exit(1);
   assert.equal(runner.drain().skipped.find((s) => s.id === task.id).reason, 'QUOTA');
   cards = freshCards(0);
   assert.deepEqual(runner.drain().started, [task.id], 'quota back: the card goes again');
+});
+
+test('only one matching reviewer can request a merge and stale completion is refused', async t => {
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const { store, runner, call, stopAll } = await board({ probes: {
+    mergeReviewed: async () => { started.resolve(); await finish.promise; },
+  } });
+  t.after(stopAll);
+  const task = store.create({ title: 'Demo', repository: 'org/app', status: 'pr', pullRequestNumber: 7 });
+  const reviewer = runner.review(task.id);
+  const merge = agentId => call('POST', '/tasks/' + task.id + '/merge', { agentId, head: 'a'.repeat(40), reviewerDefects: 0 });
+  assert.equal((await merge('other')).status, 409);
+  const first = merge(reviewer.agentId);
+  await started.promise;
+  assert.equal((await merge(reviewer.agentId)).status, 409);
+  store.update(task.id, { pullRequestNumber: 8 });
+  finish.resolve();
+  assert.equal((await first).status, 409);
+  assert.equal(store.get(task.id).status, 'pr');
 });

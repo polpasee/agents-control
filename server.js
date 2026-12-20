@@ -1,3 +1,4 @@
+import { fromSource, monitor } from './src/operations.js';
 import http from 'node:http';
 import https from 'node:https';
 import { execFileSync } from 'node:child_process';
@@ -221,7 +222,14 @@ function streamActiveLogs(res, store) {
 export function createServer(store, usage, prs, runner, scheduler, lan) {
   const auth = createAuth(store);
   const tools = createToolTracker();
-  const handle = async (req, res) => {
+  const health = monitor(store);
+  let idleVersion;
+  const handle = (req, res) => {
+    health.track(res);
+    const actor = req.socket.encrypted ? 'phone' : req.headers['x-ct-client'] === 'agent' ? 'agent' : 'local';
+    return fromSource(actor, () => serve(req, res));
+  };
+  const serve = async (req, res) => {
     res.setHeader('cache-control', 'no-store');
     res.setHeader('referrer-policy', 'no-referrer');
     res.setHeader('x-frame-options', 'DENY');
@@ -255,6 +263,13 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         res.once('close', () => clearTimeout(timer));
       }
       if (api !== 'api') return serveStatic(res, pathname);
+      if ((resource === 'audit' || resource === 'health') && req.method === 'GET') {
+        if (!auth.isLoopback(req)) return send(res, 403, { error: 'Local diagnostics only' });
+        if (resource === 'health') return send(res, 200, health.read());
+        const before = Number(searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
+        if (!Number.isSafeInteger(before) || before <= 0) throw new ValidationError('Invalid history cursor');
+        return send(res, 200, store.history(before));
+      }
       if (resource === 'auth') {
         if (!auth.isLoopback(req)) return send(res, 403, { error: 'only from the server machine' });
         if (id === 'rotate' && req.method === 'POST') {
@@ -266,7 +281,23 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         if (!id && req.method === 'GET') return send(res, 200, auth.links(server.phone?.address()?.port));
         return send(res, 403, { error: 'pairing requires the HTTPS listener' });
       }
-      if (resource === 'meta' && req.method === 'GET') return send(res, 200, { ...META, runnerEnabled: Boolean(runner), phoneEnabled: Boolean(lan) && auth.isLoopback(req) });
+      // Active cards need live durations and lease expiry. Only reuse an idle board.
+      if (req.method === 'GET' && ['/api/tasks', '/api/runs', '/api/settings'].includes(pathname) && !url.search) {
+        const tag = `"${resource}-${store.revision()}"`;
+        if (resource !== 'tasks' || tag === idleVersion) {
+          res.setHeader('etag', tag);
+          if (req.headers['if-none-match'] === tag) return send(res, 304);
+        }
+        if (resource === 'tasks') {
+          const tasks = store.list();
+          if (tasks.every(t => t.status === 'todo' || t.status === 'done')) {
+            idleVersion = tag;
+            res.setHeader('etag', tag);
+          }
+          return send(res, 200, tasks.map(withMetrics));
+        }
+      }
+      if (resource === 'meta' && req.method === 'GET') return send(res, 200, { ...META, diagnosticsEnabled: auth.isLoopback(req), access: access.level, runnerEnabled: Boolean(runner), phoneEnabled: Boolean(lan) && auth.isLoopback(req) });
       if ((resource === 'performance' || resource === 'prs-per-day') && req.method === 'GET') {
         const range = searchParams.has('range') ? searchParams.get('range') : 'all';
         if (!PERFORMANCE_RANGES.includes(range)) {
@@ -347,6 +378,19 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
           return send(res, 200, sub === 'start' ? scheduler.start(id) : sub === 'stop' ? scheduler.stop(id) : scheduler.runNow(id));
         }
         return send(res, 405, { error: 'method not allowed' });
+      }
+      if (resource === 'tasks' && sub === 'merge' && req.method === 'POST') {
+        if (!runner) return send(res, 501, { error: 'runner is not enabled' });
+        if (!auth.isLoopback(req)) return send(res, 403, { error: 'Merge requires a local reviewer.' });
+        const body = await readJson(req);
+        try {
+          const merged = await runner.merge(id, body ?? {});
+          if (merged) return send(res, 200, withMetrics(merged));
+          return send(res, 409, { error: 'No matching active reviewer or merge already in progress.' });
+        } catch (err) {
+          if (err instanceof ValidationError) throw err;
+          return send(res, 409, { error: err.message });
+        }
       }
       if (resource === 'tasks' && sub === 'review-target' && req.method === 'GET') {
         if (!runner) return send(res, 501, { error: 'runner is not enabled' });
@@ -478,11 +522,8 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
               }
             }
             if (current && body.status === 'done' && current.status !== 'done') {
-              if (body.agentId !== undefined) {
-                if (current.status !== 'pr' || active?.kind !== 'reviewer' || active.status !== 'running' || active.agentId !== body.agentId) {
-                  throw new HttpError(409, 'Only the current reviewer can report a merge.');
-                }
-              } else if (active) throw new HttpError(409, 'Stop the active agent before moving this task to Completed.');
+              if (body.agentId !== undefined) throw new HttpError(409, 'Use ct merge to check CI and complete a review.');
+              if (active) throw new HttpError(409, 'Stop the active agent before moving this task to Completed.');
             }
             return store.update(id, body);
           });
@@ -549,6 +590,7 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
     }
   };
   const server = http.createServer(handle);
+  server.once('close', health.close);
   if (lan) server.phone = https.createServer(lan, handle);
   return server;
 }

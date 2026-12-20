@@ -954,3 +954,32 @@ button.cr-timer { padding: 0; border: 0; background: none; font: inherit; text-a
   .cr-calls { top: 78px; }
   .control { padding-inline: 12px; }
 }
+
+/* Local diagnostics and first use */
+#readonly { color: var(--amber); padding: 6px 16px; }
+#example-help { font-size: 13px; margin-top: 12px; }
+.setup-guide, .operations { font-size: 14px; }
+.setup-guide summary, .operations summary { cursor: pointer; color: var(--lime); font-weight: 600; padding: 12px 0; }
+.setup-guide ol { line-height: 1.8; padding-left: 20px; }
+.setup-guide a { color: var(--lime); }
+.show-more { flex-shrink: 0; min-height: 42px; }
+.operations { margin: 16px 0; padding: 0 16px; }
+.ops-content { padding-bottom: 16px; }
+.ops-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ops-content h2 { font-size: 16px; }
+#health-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }
+#health-stats div { background: var(--bg-surface); padding: 12px; border-radius: 12px; color: var(--text-sub); font-size: 12px; }
+#health-stats strong { display: block; color: var(--text-primary); font-size: 17px; }
+.ops-content details { margin-bottom: 12px; }
+.ops-scroll, #audit-list { overflow: auto; max-height: 320px; font-variant-numeric: tabular-nums; }
+.ops-scroll table { width: 100%; text-align: left; }
+.ops-scroll td, .ops-scroll th { padding: 6px; white-space: nowrap; }
+#audit-list { padding: 0; }
+#audit-list li { display: grid; grid-template-columns: 190px 160px 1fr; gap: 8px; border-top: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; }
+#audit-list time { color: var(--text-sub); }
+@media (max-width: 740px) {
+  #audit-list li { grid-template-columns: 1fr; gap: 2px; }
+  #example-task { margin-top: 6px; }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.read-only :is([data-new-task], #example-task, #delete-task, #start-task, #start-override, #log-pause, #log-stop, #task-form [type=submit], #settings-form .dialog-foot, #add-repo) { display: none; }

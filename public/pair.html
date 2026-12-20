@@ -3,7 +3,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connect to Agents Control</title>
-<p>Connecting to the board…</p>
+<meta name="color-scheme" content="dark">
+<style>
+  body { margin: 0; background: #09090b; color: #f4f4f5; font: 1rem/1.6 system-ui; }
+  main { margin: 15vh auto; max-width: 26rem; padding: 1.5rem; }
+  h1 { color: #a3e635; font-size: 1.5rem; }
+</style>
+<main><h1>Agents Control</h1><p role="status">Connecting to the board…</p></main>
 <script type="module">
   const code = location.hash.slice(1);
   history.replaceState(null, '', '/pair');

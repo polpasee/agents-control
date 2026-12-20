@@ -113,6 +113,8 @@ test('HTTPS access requires pairing, enforces read-only grants and revokes exist
   assert.equal((await phone('/api/tasks')).status, 401);
   assert.equal((await phone('/api/tasks', bearer)).status, 200);
   assert.equal((await phone('/api/auth', bearer)).status, 403);
+  assert.equal((await phone('/api/health', bearer)).status, 403);
+  assert.equal((await phone('/api/audit', bearer)).status, 403);
   assert.equal((await phone('/api/auth/rotate', bearer, {})).status, 403);
   if (read.length) {
     const grant = { code: new URL(read[0]).hash.slice(1) };

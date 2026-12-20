@@ -74,7 +74,8 @@ test('Control Room shows the measured load on an empty ring when the limit is of
 
 test('only Drain is a button and advertises the action and dialog', () => {
   const html = renderTimers(7.42, 10);
-  assert.match(html, /<button type="button" aria-label="Enable Drain" aria-haspopup="dialog" class="cr-timer" data-job="drain"/);
+  assert.match(html, /<button type="button" aria-haspopup="dialog" class="cr-timer" data-job="drain"/);
+  assert.match(html, /Enable <\/span>Drain-Task<small> every 60s/);
   assert.equal((html.match(/<button\b/g) ?? []).length, 1);
 });
 
@@ -202,7 +203,7 @@ test('Drain supports keyboard confirmation, redraw, cancellation, and both toggl
   assert.equal(focusCount(), 3);
   assert.equal(checkbox.checked, true);
   assert.equal(savedDrain.enabled, true);
-  assert.match(timers.innerHTML, /aria-label="Disable Drain"[\s\S]*<text[^>]*>1:00<\/text>/);
+  assert.match(timers.innerHTML, /<text[^>]*>1:00<\/text>[\s\S]*Disable <\/span>Drain-Task/);
   assert.deepEqual(requests, [['PATCH', '/scheduler', '{"drain":{"enabled":true}}']]);
 
   target.click();
@@ -211,7 +212,7 @@ test('Drain supports keyboard confirmation, redraw, cancellation, and both toggl
   await submit();
   assert.equal(checkbox.checked, false);
   assert.equal(savedDrain.enabled, false);
-  assert.match(timers.innerHTML, /aria-label="Enable Drain"[\s\S]*<text[^>]*>off<\/text>/);
+  assert.match(timers.innerHTML, /<text[^>]*>off<\/text>[\s\S]*Enable <\/span>Drain-Task/);
   assert.deepEqual(requests[1], ['PATCH', '/scheduler', '{"drain":{"enabled":false}}']);
 });
 
