@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-const render = app.slice(app.indexOf('const mmss ='), app.indexOf("\nmeta = await api('GET', '/meta');"));
+const render = app.slice(app.indexOf('const mmss ='), app.indexOf('\nasync function initialize()'));
 
 const { fmtEvery } = runInNewContext(`${app.slice(app.indexOf('function fmtDur'), app.indexOf('async function api'))}({ fmtEvery })`);
 
@@ -159,7 +159,7 @@ function setupDrain(patch) {
     loadRunner: async () => redraw(),
   };
   const redraw = runInNewContext(
-    app.slice(app.indexOf('const drainButton ='), app.indexOf("\nmeta = await api('GET', '/meta');")) + '\nrenderRunner;',
+    app.slice(app.indexOf('const drainButton ='), app.indexOf('\nasync function initialize()')) + '\nrenderRunner;',
     context,
   );
   return {

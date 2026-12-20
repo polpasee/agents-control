@@ -15,7 +15,7 @@ test('the dialog saves before Start, stops on failed save and keeps the saved ve
   const original = { title: 'Task', description: 'Before' };
   const edited = { ...original, description: 'After' };
   const context = {
-    form: { reportValidity: () => true }, dialog: { open: true }, editingId: 'demo',
+    form: { reportValidity: () => true, elements: { status: { value: 'todo' } } }, dialog: { open: true }, editingId: 'demo',
     originalTask: original, initialValues: original, taskValues: () => edited, changes,
     $: () => ({}), updateStartLabel() {}, showToast() {}, isQueueHoldOnly: () => true,
     api: async (method, path, body) => {
@@ -91,6 +91,15 @@ test('two editors can save different fields, but a stale edit cannot overwrite t
   assert.equal(await patch({ description: 'Mobile', expected: { description: '' } }), 200);
   assert.equal(await patch({ title: 'Stale', expected: { title: 'Original' } }), 409);
   assert.deepEqual([store.get(id).title, store.get(id).description], ['Desktop', 'Mobile']);
+});
+
+test('Move to saves a specific coding step and rejects a stale move without changing other edits', async t => {
+  const { store, call } = await setup(t);
+  const { id } = store.create({ title: 'Draft' });
+  const patch = body => call('PATCH', `/tasks/${id}`, body);
+  assert.equal(await patch({ status: 'plan', expected: { status: 'todo' } }), 200);
+  assert.equal(await patch({ status: 'done', title: 'Changed', expected: { status: 'todo', title: 'Draft' } }), 409);
+  assert.deepEqual([store.get(id).status, store.get(id).title], ['plan', 'Draft']);
 });
 
 test('Start rechecks the saved instructions after quota refresh, including the override path', async t => {
