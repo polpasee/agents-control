@@ -1,0 +1,56 @@
+import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { gateCommand, localGatesPass, ciVerdict } from './gates.js';
+import { worktreeOf } from './worktrees.js';
+
+function command(bin, args, cwd, input) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(bin, args, { cwd, timeout: 30000, maxBuffer: 8 << 20 }, (err, stdout) => {
+      if (err) reject(new Error('Could not verify or execute the merge. Check the worktree, privacy gate and GitHub state.'));
+      else resolve(stdout.trim());
+    });
+    child.stdin.on('error', () => reject(new Error('Could not deliver input to the merge check.')));
+    child.stdin.end(input);
+  });
+}
+
+// The server selects the worktree, repository, gates and PR. The caller supplies only the candidate SHA.
+export async function mergeReviewed({ task, profile, head, stillCurrent }, run = command) {
+  const { dir } = worktreeOf(profile.path, task.id);
+  const git = (...args) => run('git', args, dir);
+  const gh = (...args) => run(process.env.GH_BIN || join(homedir(), '.local', 'bin', 'gh'), args, dir);
+  const target = [String(task.pullRequestNumber), '--repo', task.repository];
+  const view = async fields => {
+    const raw = await gh('pr', 'view', ...target, '--json', fields);
+    try { return JSON.parse(raw); } catch { throw new Error('Invalid GitHub response. Check the PR before retrying.'); }
+  };
+  const gates = Object.fromEntries(Object.entries(task.gates ?? {}).filter(([name, record]) =>
+    record?.command && record.command === gateCommand(profile, name)));
+  const local = localGatesPass(gates, head, profile);
+  if (!local.ok) throw new Error('Missing current gates: ' + local.missing.join(', '));
+  const info = await view('number,state,isDraft,mergeStateStatus,headRefOid,statusCheckRollup,headRefName,title,body');
+  if (info.number !== task.pullRequestNumber || info.state !== 'OPEN' || info.isDraft !== false ||
+      info.mergeStateStatus !== 'CLEAN' || info.headRefOid !== head) throw new Error('PR changed or not ready to merge.');
+  const checks = info.statusCheckRollup;
+  if (ciVerdict(checks, () => null).result !== 'GREEN' ||
+      !checks.some(c => c.__typename === 'StatusContext' ? c.state === 'SUCCESS' : c.conclusion === 'SUCCESS')) {
+    throw new Error('Wait for successful CI on the current commit.');
+  }
+  const hooks = await git('config', '--default', '', '--get', 'core.hooksPath');
+  const tracked = await git('ls-tree', '--name-only', 'HEAD', '.privacy-hooks');
+  if (hooks === '.privacy-hooks' || tracked) {
+    if (hooks !== '.privacy-hooks' || ![info.headRefName, info.title, info.body].every(x => typeof x === 'string')) {
+      throw new Error('Check the privacy hooks and PR text.');
+    }
+    await run(process.execPath, ['scripts/privacy.mjs', 'text'], dir, [info.headRefName, info.title, info.body].join('\n'));
+  }
+  if (await git('rev-parse', 'HEAD') !== head || await git('status', '--porcelain', '--', '.', ':!.context') || !stillCurrent()) {
+    throw new Error('Reviewer, worktree or gates changed during the merge check.');
+  }
+  await gh('pr', 'merge', ...target, '--squash', '--match-head-commit', head);
+  const result = await view('number,state,headRefOid');
+  if (result.state !== 'MERGED' || result.number !== info.number || result.headRefOid !== head) {
+    throw new Error('GitHub did not confirm this merge. Check the PR before retrying.');
+  }
+}

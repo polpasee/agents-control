@@ -51,16 +51,25 @@ function fmtDur(ms) {
 
 const fmtEvery = (sec) => fmtDur(sec * 1000).replace(/ 00[sm]$/, '');
 
+const snapshots = new Map();
 async function api(method, path, body, headers) {
+  const cacheable = method === 'GET' && ['/tasks', '/runs', '/settings'].includes(path);
+  const cached = cacheable && snapshots.get(path);
   const res = await fetch(`/api${path}`, {
     method,
     signal: method === 'GET' ? AbortSignal.timeout(12000) : undefined,
-    headers: body ? { 'content-type': 'application/json', ...headers } : {},
+    headers: body ? { 'content-type': 'application/json', ...headers } : cached ? { 'if-none-match': cached.tag } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 304 && cached) return cached.data;
   if (res.status === 204) return { deletedAt: res.headers.get('X-Deleted-At') };
   const data = await res.json();
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, data });
+  if (cacheable) {
+    const tag = res.headers.get('etag');
+    if (tag) snapshots.set(path, { tag, data });
+    else snapshots.delete(path);
+  }
   return data;
 }
 
@@ -85,6 +94,7 @@ const segFlex = (parts, p) => Math.max(p.ms / (parts.reduce((sum, q) => sum + q.
 // The time of the state a card is in keeps running. Only the numbers and widths are updated, in
 // place: rebuilding the HTML would dismiss a hovered tooltip and restart the pulse every second.
 setInterval(() => {
+  if (document.hidden || currentView() !== 'kanban') return;
   for (const el of board.querySelectorAll('.card-journey.live')) {
     const task = tasks.find((t) => t.id === el.closest('.card').dataset.id);
     if (!task) continue;
@@ -127,7 +137,7 @@ function cardHtml(t, i, merged) {
   }
   const queue = queueBadge(t, tasks, Date.now());
   return `
-    <article class="card" tabindex="0" aria-label="${esc(t.title)}" draggable="true" data-id="${esc(t.id)}" style="animation-delay:${i * 40}ms">
+    <article class="card" tabindex="0" aria-label="${esc(t.title)}" draggable="${meta.access !== 'read'}" data-id="${esc(t.id)}" style="animation-delay:${i * 40}ms">
       <div class="card-top">
         <span class="card-lead"><span class="pill ${esc(t.priority)}">${esc(t.priority)}</span>${reworkBadgeHtml(t)}${onHold(t) ? '<span class="pill hold" title="A description line starts with HOLD: automatic claiming skips this card">HOLD</span>' : ''}${t.needsInput ? `<span class="pill need-input" title="${esc(t.needsInput.question)}">NEED INPUT</span>` : ''}${t.status === 'done' && t.lastError?.startsWith('cleanup ') ? `<span class="pill need-input" title="${esc(t.lastError)}">CLEANUP FAILED</span>` : ''}${(runnerState?.runner?.alerts ?? []).filter((a) => a.taskId === t.id).map((a) => `<span class="pill alert" title="${esc(a.message)}">${esc(a.kind)}</span>`).join('')}</span>
         ${merged ? `<span class="pill state-badge" data-state="${esc(t.status)}">${esc(COLUMNS[t.status][1])}</span>` : ''}
@@ -154,7 +164,7 @@ let runsByTask = new Map();
 const ACTIVE_RUN = ['running', 'paused'];
 
 function agentControlsHtml(t) {
-  if (!meta.runnerEnabled) return '';
+  if (!meta.runnerEnabled || meta.access === 'read') return '';
   const run = runsByTask.get(t.id);
   const active = run && ACTIVE_RUN.includes(run.status);
   const btn = (act, label, title, cls = '') => `<button type="button" class="agent-btn ${cls}" data-act="${act}" data-id="${esc(t.id)}" title="${esc(title)}">${label}</button>`;
@@ -370,7 +380,10 @@ const KIND_NAME = { reviewer: 'PR Review Agent', verifier: 'Verifier', coder: 'C
 
 function showPaneTab(tab) {
   paneTab = tab;
-  for (const b of document.querySelectorAll('.pane-tab')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+  for (const b of document.querySelectorAll('.pane-tab')) {
+    b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+    b.tabIndex = b.dataset.tab === tab ? 0 : -1;
+  }
   $('#run-detail').hidden = tab !== 'detail';
   $('#run-log').hidden = tab !== 'log';
   if (tab === 'log') streamLog(runsByTask.get(editingId));
@@ -415,7 +428,7 @@ function updateLogBar() {
   $('#log-status').dataset.run = run?.status ?? '';
   $('#log-pause').textContent = run?.status === 'paused' ? '▶ Resume' : '❚❚ Pause';
   $('#log-pause').hidden = $('#log-stop').hidden = !active;
-  form.elements.status.disabled = form.elements.repository.disabled = !!active;
+  form.elements.status.disabled = form.elements.repository.disabled = !!active || meta.access === 'read';
   renderActions();
 }
 
@@ -427,6 +440,13 @@ function openLog(run, task) {
   streamLog(run ?? runsByTask.get(task.id));
 }
 
+$('#run-pane').addEventListener('keydown', e => {
+  if (!e.target.matches('.pane-tab') || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const tab = e.key === 'Home' ? 'detail' : e.key === 'End' ? 'log' : paneTab === 'log' ? 'detail' : 'log';
+  showPaneTab(tab);
+  $(`#${tab}-tab`).focus();
+});
 $('#run-pane').addEventListener('click', (e) => {
   const tab = e.target.closest('.pane-tab')?.dataset.tab;
   if (tab) showPaneTab(tab);
@@ -477,7 +497,10 @@ function restoreBoardFocus(id, action) {
   (button || card || $('#task-search')).focus({ preventScroll: true });
 }
 
+const pageSize = 40;
+const visibleCards = new Map();
 function renderBoard(resetScroll = false) {
+  if (resetScroll) visibleCards.clear();
   $('#getting-started').hidden = tasks.length !== 0;
   $('#board-tools').hidden = !tasks.length;
   if (!tasks.length) renderWelcome();
@@ -503,10 +526,12 @@ function renderBoard(resetScroll = false) {
   $('#no-matches').hidden = !tasks.length || !board.hidden;
   const focused = document.activeElement.closest('.card')?.dataset.id;
   const action = document.activeElement.dataset.act;
+  const more = document.activeElement.dataset.more;
   // The columns are rebuilt on every poll, so each one's scroll position is put back afterwards.
   const scrolled = Object.fromEntries([...board.querySelectorAll('.column')].map((c) => [c.dataset.col, c.querySelector('.column-cards').scrollTop]));
   board.innerHTML = BOARD_COLUMNS.map((column, index) => {
     const items = groups[index];
+    const count = visibleCards.get(column.key) ?? pageSize;
     if (list && (!items.length || (selected !== 'all' && selected !== column.key))) return '';
     const merged = column.states.length > 1;
     const [step, name] = merged ? [column.steps, column.title] : COLUMNS[column.states[0]];
@@ -524,13 +549,16 @@ function renderBoard(resetScroll = false) {
           ${filtering ? `<span class="match-count">${items.length} shown</span>` : ''}
           <span class="column-count${limit && active.length >= limit ? ' full' : ''}"${limit ? ` title="Limit ${limit}"` : ''}>${active.length}${limit ? ` / ${limit}` : ''}${queued ? ` +${queued} queued` : ''}</span>
         </div>
-        <div class="column-cards">${items.map((t, i) => cardHtml(t, i, merged)).join('')}</div>
+        <div class="column-cards">${items.slice(0, count).map((t, i) => cardHtml(t, i, merged)).join('')}
+          ${items.length > count ? `<button class="btn show-more" data-more="${column.key}">Show ${Math.min(pageSize, items.length - count)} more · ${items.length - count} left</button>` : ''}
+        </div>
       </section>`;
   }).join('');
   if (!resetScroll) {
     for (const col of board.querySelectorAll('.column')) col.querySelector('.column-cards').scrollTop = scrolled[col.dataset.col] ?? 0;
   } else board.scrollTo(0, 0);
   if (focused) restoreBoardFocus(focused, action);
+  if (more) board.querySelector(`[data-more="${CSS.escape(more)}"]`)?.focus({ preventScroll: true });
   // The cards fade in once; the rebuild of every poll must not replay it.
   setTimeout(() => board.classList.add('settled'), 2000);
 }
@@ -576,6 +604,14 @@ board.addEventListener('keydown', e => {
 });
 
 board.addEventListener('click', (e) => {
+  const more = e.target.closest('[data-more]')?.dataset.more;
+  if (more) {
+    const count = visibleCards.get(more) ?? pageSize;
+    visibleCards.set(more, count + pageSize);
+    renderBoard();
+    board.querySelectorAll(`[data-col="${CSS.escape(more)}"] .card`)[count]?.focus();
+    return;
+  }
   const action = e.target.closest('[data-act]');
   if (action) return void agentAction(action.dataset.act, action.dataset.id);
   const card = e.target.closest('.card');
@@ -1373,12 +1409,15 @@ function openDialog(task) {
   renderRunDetail(task);
   showPaneTab('detail');
   dialog.showModal();
-  form.title.focus();
+  if (meta.access === 'read') {
+    for (const field of form.querySelectorAll('input, select, textarea')) field.disabled = true;
+    $('#close-dialog').focus();
+  } else form.title.focus();
 }
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (form.inert) return;
+  if (form.inert || meta.access === 'read') return;
   form.inert = true;
   try {
     await (editingId ? saveEdits(false) : api('POST', '/tasks', taskValues(), { 'Idempotency-Key': createKey }));
@@ -1525,6 +1564,12 @@ async function fillSettings() {
   try {
     await populateSettings();
     initialSettings = readSettingsForm();
+    const profiles = Object.values(settings.repositories);
+    const ready = profiles.filter(p => p.gates?.fast && p.gates?.full).length;
+    $('#setup-checks').innerHTML = `
+      <li>${meta.runnerEnabled ? 'Runner enabled. Agents can push and merge.' : 'Manual mode. Enable the runner only on a trusted machine.'}</li>
+      <li><a href="#setting" data-settings="repos">Repositories</a> · ${profiles.length} connected. ${ready} with both fast and full test commands.</li>
+      <li><a href="#setting" data-settings="scheduler">Scheduler</a> · ${initialSettings.scheduler?.drain.enabled ? 'Drain is on. Eligible tasks can start automatically.' : 'Drain is off. Preview which task would start before turning it on.'}</li>`;
     dirtyNotice.hidden = true;
   } catch (err) {
     initialSettings = null;
@@ -1532,6 +1577,9 @@ async function fillSettings() {
   } finally {
     settingsForm.inert = false;
     settingsForm.querySelector('[type=submit]').disabled = !initialSettings;
+    if (meta.access === 'read') {
+      for (const field of settingsForm.querySelectorAll('input, select, textarea, button:not([data-repo-tab])')) field.disabled = true;
+    }
   }
 }
 
@@ -1769,6 +1817,14 @@ $('#cancel-settings').addEventListener('click', () => {
   if (dirtyNotice.hidden || confirm('Discard unsaved settings?')) fillSettings();
 });
 
+$('#example-task').addEventListener('click', () => {
+  openDialog(null);
+  if (form.title.value || form.description.value) return;
+  form.title.value = 'Make the empty list helpful';
+  form.description.value = 'Show a short explanation when there are no results. Verify the message disappears after clearing the filter.';
+  form.dispatchEvent(new Event('input'));
+  form.title.select();
+});
 for (const button of document.querySelectorAll('[data-new-task]')) button.addEventListener('click', () => openDialog(null));
 document.addEventListener('click', e => {
   const link = e.target.closest('[data-settings]');
@@ -2338,6 +2394,7 @@ function showView() {
   for (const v of VIEWS) $(`#view-${v}`).hidden = v !== view;
   $('.usage-wrap').hidden = !usageData.cards.length;
   if (view === 'setting' && dirtyNotice.hidden) fillSettings();
+  if (view === 'kanban') boardNeedsRedraw = true;
 }
 
 // The docs' curl examples point at whatever origin is serving this page.
@@ -2412,6 +2469,7 @@ async function refreshView(id) {
   }
   const result = await Promise.all([api('GET', '/tasks'), api('GET', '/usage'), api('GET', '/settings'), api('GET', '/runs')]);
   if (id !== refreshId) return;
+  const boardChanged = tasks !== result[0] || settings !== result[2] || allRuns !== result[3];
   let runs;
   [tasks, usageData, settings, runs] = result;
   allRuns = runs;
@@ -2423,7 +2481,10 @@ async function refreshView(id) {
     if (paneTab === 'log') streamLog(runsByTask.get(editingId));
   }
   $('#repo-names').innerHTML = Object.keys(settings.repositories).map((name) => `<option value="${esc(name)}">`).join('');
-  renderBoard();
+  if (boardChanged || boardNeedsRedraw) {
+    renderBoard();
+    boardNeedsRedraw = false;
+  }
   renderUsage(usageData);
   if (currentView() === 'control') {
     if (graphMode === '3d') await loadTools();
@@ -2446,6 +2507,7 @@ async function refreshView(id) {
 // ---------- Runner check-up chip ----------
 // Shows the check-up is alive: a countdown to the next one, when the last one ran and what it did. The server's own
 // clock (status.now) is the reference, so a browser with a wrong clock still shows the right countdown.
+let boardNeedsRedraw = true;
 let runnerState = null;
 let runnerRefreshId = 0;
 let loadingRunner = false;
@@ -2458,10 +2520,12 @@ async function loadRunner() {
   try {
     const [scheduler, runner, conditions] = await Promise.all([api('GET', '/scheduler'), api('GET', '/runner'), api('GET', '/claim-conditions')]);
     if (request !== runnerRefreshId) return;
+    if (!runnerState || JSON.stringify(runnerState.runner.alerts) !== JSON.stringify(runner.alerts)) boardNeedsRedraw = true;
     runnerState = { scheduler, runner, conditions, fetchedAt: Date.now() };
     runnerUpdated = new Date().toLocaleTimeString();
   } catch {
     if (request !== runnerRefreshId) return;
+    boardNeedsRedraw = true;
     runnerState = null;
   }
   loadingRunner = false;
@@ -2551,7 +2615,8 @@ function renderRunner() {
     const result = j.lastError ? `error: ${j.lastError}` : name === 'checkup' && j.lastResult ? `${j.lastResult.heartbeats} heartbeats, ${j.lastResult.finished} ended`
       : name === 'drain' && j.lastResult ? `started ${j.lastResult.started.length}, verifies ${j.lastResult.verifies.length}, reviews ${j.lastResult.reviews.length}, skipped ${j.lastResult.skipped.length}` : '';
     const tag = name === 'drain' ? 'button' : 'div';
-    const action = name === 'drain' ? ` type="button" aria-label="${j.enabled ? 'Disable' : 'Enable'} Drain" aria-haspopup="dialog"` : '';
+    const action = name === 'drain' ? ' type="button" aria-haspopup="dialog"' : '';
+    const verb = action ? `<span class="sr-only">${j.enabled ? 'Disable' : 'Enable'} </span>` : '';
     return `
       <${tag}${action} class="cr-timer" data-job="${name}" data-on="${j.enabled}" title="${esc(`${label}: every ${fmtEvery(j.intervalSec)} · ${last}${result ? ` · ${result}` : ''}`)}">
         <svg viewBox="0 0 60 60" aria-hidden="true">
@@ -2559,7 +2624,7 @@ function renderRunner() {
           <circle class="arc" cx="30" cy="30" r="${R}" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - frac)}"/>
           <text x="30" y="34">${j.enabled ? (left === null ? '—' : mmss(left)) : 'off'}</text>
         </svg>
-        <span>${label}<small>every ${fmtEvery(j.intervalSec)}</small></span>
+        <span>${verb}${label}<small> every ${fmtEvery(j.intervalSec)}</small></span>
       </${tag}>`;
   };
   let loadDonut = '';
@@ -2581,6 +2646,7 @@ function renderRunner() {
   }
   const restoreFocus = document.activeElement?.matches(drainButton);
   box.innerHTML = `${loadDonut}${donut('checkup', 'Check-up')}${donut('drain', 'Drain-Task')}`;
+  if (document.body?.classList.contains('read-only')) box.querySelector(drainButton).disabled = true;
   if (restoreFocus) box.querySelector(drainButton)?.focus();
   renderCheckup(s, runnerState.conditions, nowMs, r);
 }
@@ -2679,11 +2745,14 @@ async function initialize() {
   // A board already running during an upgrade predates this flag and always has a Runner.
   meta.runnerEnabled ??= true;
   buildForm();
+  $('#operations').hidden = !meta.diagnosticsEnabled;
+  $('#readonly').hidden = meta.access !== 'read';
+  document.body.classList.toggle('read-only', meta.access === 'read');
   showView();
   if (meta.runnerEnabled) {
     loadRunner();
-    setInterval(() => { if (!loadingRunner) loadRunner(); }, 5000);
-    setInterval(renderRunner, 1000);
+    setInterval(() => { if (!document.hidden && !loadingRunner) loadRunner(); }, 5000);
+    setInterval(() => { if (!document.hidden) renderRunner(); }, 1000);
   } else {
     $('#cr-timers').innerHTML = '<span class="cr-timer-off">Board only · Agents off</span>';
     $('.usage-wrap').hidden = true;
@@ -2698,5 +2767,58 @@ window.addEventListener('offline', () => {
 });
 window.addEventListener('online', () => { connection('Reconnecting'); load(); });
 // A local board can still be reachable when the browser reports no internet.
-setInterval(() => { if (!refreshing) load(); }, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return showControlLog(false);
+  load();
+  if (meta?.runnerEnabled) loadRunner();
+});
+setInterval(() => { if (!document.hidden && !refreshing) load(); }, 5000);
 load();
+
+// Local diagnostics are read on demand so history does not add a polling loop.
+let auditCursor;
+async function readOperations(before) {
+  const status = $('#ops-status');
+  const buttons = [$('#ops-refresh'), $('#ops-old'), $('#ops-new')];
+  if (buttons[0].disabled) return;
+  for (const button of buttons) button.disabled = true;
+  status.textContent = 'Reading service counters and history…';
+  try {
+    const [health, events] = await Promise.all([
+      api('GET', '/health'), api('GET', before ? `/audit?before=${before}` : '/audit'),
+    ]);
+    const { uptimeSec, rssMb, requests, errors, lagMs, hours, sampleFailed } = health;
+    $('#health-stats').innerHTML = [
+      ['Uptime', fmtDur(uptimeSec * 1000)], ['Memory', rssMb + ' MB'], ['Requests', requests],
+      ['Server errors', errors], ['Timer delay', lagMs + ' ms'],
+    ].map(([name, value]) => `<div>${name}<strong>${value}</strong></div>`).join('');
+    const time = ms => new Date(ms).toLocaleString();
+    $('#health-hours').innerHTML = hours.length
+      ? `<table><thead><tr><th>Hour</th><th>Requests</th><th>5xx</th><th>MB</th><th>Delay (ms)</th></tr></thead>
+        <tbody>${hours.map(h => `<tr><td>${esc(time(h.hour * 3600000))}</td><td>${h.requests}</td><td>${h.errors}</td><td>${h.peakMb}</td><td>${h.lagMs}</td></tr>`).join('')}</tbody></table>`
+      : 'The first sample is saved after one minute.';
+    const list = $('#audit-list');
+    list.replaceChildren(...events.map(event => {
+      const row = document.createElement('li');
+      const change = event.to && event.from !== event.to ? [event.from, event.to].filter(Boolean).join(' → ') : '';
+      const details = [event.taskId?.slice(0, 8), event.kind, change, event.fields?.join(', ')].filter(Boolean);
+      row.innerHTML = `<time>${esc(time(event.at))}</time><strong>${esc(event.actor)} · ${esc(event.action)}</strong><span>${esc(details.join(' · '))}</span>`;
+      return row;
+    }));
+    list.scrollTop = 0;
+    list.tabIndex = list.scrollHeight > list.clientHeight ? 0 : -1;
+    auditCursor = events.at(-1)?.seq;
+    $('#ops-old').hidden = events.length < 50;
+    $('#ops-new').hidden = !before;
+    status.textContent = sampleFailed ? 'Last sample failed. Retrying in one minute.' :
+      `Updated ${time(Date.now())} · ${events.length} changes shown · Counters reset on restart.`;
+  } catch (err) {
+    status.textContent = 'Unable to refresh diagnostics. ' + err.message;
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+}
+$('#operations').addEventListener('toggle', e => { if (e.target.open) readOperations(); });
+$('#ops-refresh').addEventListener('click', () => readOperations());
+$('#ops-new').addEventListener('click', () => readOperations());
+$('#ops-old').addEventListener('click', () => readOperations(auditCursor));

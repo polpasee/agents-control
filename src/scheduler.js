@@ -1,3 +1,4 @@
+import { fromSource } from './operations.js';
 import { ValidationError } from './store.js';
 
 // The board's own timers, in place of a crontab: each job has an interval and an on/off switch the owner sets
@@ -29,7 +30,7 @@ export function createScheduler(store, handlers, { autoStart = true, onDrain } =
     s.nextRunAt = null;
     const { enabled, intervalSec } = config()[job];
     if (!enabled || !autoStart) return;
-    s.timer = setTimeout(() => fire(job), intervalSec * 1000);
+    s.timer = setTimeout(() => fromSource(job, () => fire(job)), intervalSec * 1000);
     s.timer.unref?.();
     s.nextRunAt = new Date(Date.now() + intervalSec * 1000).toISOString();
   };

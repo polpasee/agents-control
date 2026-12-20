@@ -43,7 +43,7 @@ if (brief.includes('# PR Review Agent brief')) {
       process.exit(0);
     }
   }
-  ct('merged', '1');
+  ct('merge', '1');
   process.exit(0);
 }
 if (flow && brief.includes('# Verifier brief')) {
@@ -171,7 +171,7 @@ before(async () => {
   store = openStore(':memory:');
   store.updateSettings({ repositories: { [REPO]: { path: repo, gates: { quick: 'npm test' } } } });
   process.env.CT_BIN = join(import.meta.dirname, '..', 'bin', 'ct');
-  runner = createRunner(store, { claudeBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 200, intervalMs: 0, usage: stubUsage(), boardUrl: () => `http://localhost:${port}`, probes: { load: () => 7.42, freeDiskGb: () => 100, heavyLockAlert: () => null } });
+  runner = createRunner(store, { claudeBin: bin, runsDir: join(dir, 'runs'), killGraceMs: 200, intervalMs: 0, usage: stubUsage(), boardUrl: () => `http://localhost:${port}`, probes: { mergeReviewed: async () => {}, load: () => 7.42, freeDiskGb: () => 100, heavyLockAlert: () => null } });
   server = createServer(store, stubUsage(), { get: () => ({}) }, runner);
   await new Promise((resolve) => server.listen(0, resolve));
   port = server.address().port;

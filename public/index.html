@@ -25,7 +25,7 @@
       <span id="connection-state" role="status">Connecting</span>
       <time id="last-updated">Awaiting data</time>
     </div>
-    <nav class="tabs">
+    <nav class="tabs" aria-label="Main navigation">
       <a class="tab" href="#kanban" data-view="kanban">Kanban</a>
       <a class="tab" href="#control" data-view="control">Control Room</a>
       <a class="tab" href="#performance" data-view="performance">Performance</a>
@@ -45,12 +45,15 @@
     </section>
   </div>
 
+  <div id="readonly" role="status" hidden>Read-only access · Request a write link on the server to make changes.</div>
   <main id="view-kanban">
     <section class="welcome" id="getting-started" hidden aria-labelledby="welcome-title">
       <div class="eyebrow">Getting started</div>
       <h2 id="welcome-title">Create your first task</h2>
       <p>Give it a title and describe what needs to change. New tasks appear in Todo.</p>
       <button class="btn primary" data-new-task>+ Create first task</button>
+      <button class="btn" type="button" id="example-task">Try an example</button>
+      <p class="hint" id="example-help">Preview an editable task. Nothing runs or saves until you choose an action.</p>
       <ol>
         <li><strong>Track progress</strong>Drag a card between columns or open it, choose Move to and save.</li>
         <li><strong>Connect a repository <small>Optional</small></strong><span id="repo-setup"></span> <a href="#setting" data-settings="repos">Repositories ↗</a></li>
@@ -127,6 +130,20 @@
         <section class="cr-panel cr-checkup" id="cr-checkup" aria-label="Check-up parameters"></section>
       </div>
     </div>
+    <details class="panel operations" id="operations" hidden>
+      <summary>Server health &amp; change history</summary>
+      <div class="ops-content">
+        <div class="ops-head"><h2>Server health</h2><button class="btn" id="ops-refresh">Refresh</button></div>
+        <p class="hint" id="ops-status" role="status"></p>
+        <div id="health-stats"></div>
+        <details><summary>Hourly peaks · last 30 days</summary><div class="ops-scroll" id="health-hours" tabindex="0"></div></details>
+        <h2>Change history</h2>
+        <p class="hint">Source identifies the client or process. Only field names and stage changes are recorded. Times use this device’s clock zone.</p>
+        <ol id="audit-list"></ol>
+        <button class="btn" id="ops-new" hidden>Newest</button>
+        <button class="btn" id="ops-old" hidden>Older changes</button>
+      </div>
+    </details>
     <div class="cr-bottom">
       <section class="cr-panel"><h3>Run log</h3><div id="cr-log"></div></section>
       <section class="cr-panel"><h3>Dispatch</h3><div id="cr-queue"></div></section>
@@ -206,7 +223,11 @@
     </nav>
     <form id="settings-form" class="panel" novalidate>
        <div class="pane" data-stab="limits">
-        <p class="hint">For manual tracking, keep the defaults. To automate work, add a trusted checkout in Repositories, then preview the next task in Scheduler before enabling Drain.</p>
+        <details class="setup-guide" open>
+          <summary>Setup checklist</summary>
+          <p class="hint">For manual tracking, create a task and move it between columns. Automation is optional.</p>
+          <ol id="setup-checks"></ol>
+        </details>
         <div class="pane-label">Tasks at a time</div>
         <p class="hint">How many tasks each state can hold; Steps 1-3 share one limit. Leave a state blank for no limit. A full state refuses
           new tasks, from agents and from dragging alike; tasks already in it stay.</p>
@@ -299,29 +320,29 @@
           <code>Authorization: Bearer &lt;token&gt;</code> with a token from the local <code>GET /api/auth</code> response. Each block can be pasted into the same shell (it needs <code>jq</code>).</p>
         <ol class="steps-list">
           <li>Point at the board and create a task. Keep its <code>id</code>.
-            <pre><code>BASE="${AGENTS_CONTROL_URL:-<span class="origin"></span>}/api"
+            <pre tabindex="0"><code>BASE="${AGENTS_CONTROL_URL:-<span class="origin"></span>}/api"
 TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
   -d '{"title":"Fix login redirect loop","repository":"org/web","priority":"high","codingModel":"codex-sol","codingEffort":"low"}' \
   | jq -r .id)</code></pre></li>
           <li>Move the card when a step starts.
-            <pre><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID" -H "Content-Type: application/json" \
+            <pre tabindex="0"><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID" -H "Content-Type: application/json" \
   -d '{"status":"implement"}'</code></pre></li>
           <li>Report each agent run as it starts. The response is the task; the new run is its last
             <code>workflowSteps</code> entry, so keep that index. When a step spawns several agents, give each its own
             <code>sub</code> (shown as Step 3.1, 3.2, …).
-            <pre><code>STEP=$(curl -sS -X POST "$BASE/tasks/$TASK_ID/steps" -H "Content-Type: application/json" \
+            <pre tabindex="0"><code>STEP=$(curl -sS -X POST "$BASE/tasks/$TASK_ID/steps" -H "Content-Type: application/json" \
   -d '{"step":3,"sub":1,"model":"gpt-6.1-sol","effort":"low"}' \
   | jq '.workflowSteps | length - 1')</code></pre></li>
           <li>When the agent finishes, send its end time and tokens. Leave <code>endedAt</code> out while it runs and the
             board shows it as running.
-            <pre><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID/steps/$STEP" -H "Content-Type: application/json" \
+            <pre tabindex="0"><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID/steps/$STEP" -H "Content-Type: application/json" \
   -d '{"endedAt":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","inputTokens":1200,"cacheWriteTokens":40000,"cacheReadTokens":2000000,"outputTokens":30000}'</code></pre></li>
           <li>The reviewer reports Step 4 with a <code>score</code>. If the work goes back for rework, the next
             Implement and Verification runs use <code>"round":2</code>.
-            <pre><code>curl -sS -X POST "$BASE/tasks/$TASK_ID/steps" -H "Content-Type: application/json" \
+            <pre tabindex="0"><code>curl -sS -X POST "$BASE/tasks/$TASK_ID/steps" -H "Content-Type: application/json" \
   -d '{"step":4,"model":"claude-opus-5-5","effort":"medium","score":8.5,"endedAt":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}'</code></pre></li>
           <li>Finish: send the summary and PR facts (they fill the Performance table) and move the card to Completed.
-            <pre><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID" -H "Content-Type: application/json" \
+            <pre tabindex="0"><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID" -H "Content-Type: application/json" \
   -d '{"status":"done","summary":"Fixed the redirect loop; 3 files, tests pass.","pullRequestNumber":42,"workType":"bugfix","filesChanged":3,"additions":40,"deletions":5,"testFilesChanged":1,"hasMigration":false,"hasNewDependency":false}'</code></pre></li>
         </ol>
         <h3>Errors</h3>
@@ -523,15 +544,15 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
           </details>
         </section>
         <section class="pane pane-run" id="run-pane">
-          <div class="pane-tabs" role="tablist">
-            <button type="button" class="pane-tab" role="tab" data-tab="detail">Run Detail</button>
-            <button type="button" class="pane-tab" role="tab" data-tab="log">Log</button>
+          <div class="pane-tabs" role="tablist" aria-label="Task activity">
+            <button type="button" class="pane-tab" role="tab" data-tab="detail" id="detail-tab" aria-controls="run-detail">Run Detail</button>
+            <button type="button" class="pane-tab" role="tab" data-tab="log" id="log-tab" aria-controls="run-log">Log</button>
             <span class="log-status" id="log-status"></span>
             <button type="button" class="agent-btn" id="log-pause" hidden>❚❚ Pause</button>
             <button type="button" class="agent-btn danger" id="log-stop" hidden>■ Stop</button>
           </div>
-          <div class="pane-body" id="run-detail"></div>
-          <div class="pane-body run-log" id="run-log" hidden>
+          <div class="pane-body" id="run-detail" role="tabpanel" aria-labelledby="detail-tab" tabindex="0"></div>
+          <div class="pane-body run-log" id="run-log" role="tabpanel" aria-labelledby="log-tab" tabindex="0" hidden>
             <div class="term" id="log-term" role="log" aria-live="polite"></div>
           </div>
         </section>
