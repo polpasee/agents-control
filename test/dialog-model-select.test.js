@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { optionsHtml, keepStoredOption } from '../public/select-options.js';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -15,6 +16,41 @@ function fakeSelect(values) {
   return sel;
 }
 const temp = (value) => ({ value, dataset: {} });
+
+test('task details precede collapsed agent settings, with a visible summary', () => {
+  const form = html.split('<form id="task-form"')[1].split('</form>')[0];
+  const order = ['name="title"', 'name="repository"', 'name="description"', 'name="priority"', '<details id="agent-settings">', 'id="agent-summary"', 'id="role-grid"'];
+  let previous = -1;
+  for (const selector of order) {
+    const pos = form.indexOf(selector);
+    assert.ok(pos > previous, selector);
+    previous = pos;
+  }
+  assert.match(form, /<summary>[\s\S]*id="agent-summary"[\s\S]*<\/summary>/);
+});
+
+test('the collapsed summary shows effective defaults and PR fallback without editing the selections', () => {
+  const elements = Object.fromEntries(['coding', 'verification', 'pr'].flatMap(role =>
+    ['Model', 'Effort'].map(key => [role + key, { value: '' }])));
+  const summary = {}, fallback = {};
+  const context = {
+    form: { elements }, meta: { runnerEnabled: true }, esc, badgeModel: () => 'Opus',
+    ROLES: [['coding', 'Coding'], ['verification', 'Verification'], ['pr', 'PR']],
+    $: selector => selector === '#review-fallback' ? fallback : summary,
+  };
+  const render = runInNewContext(app.slice(app.indexOf('const NEW_TASK_DEFAULTS'), app.indexOf("$('#role-grid').addEventListener")) + '\nrenderAgentSummary', context);
+  render();
+  assert.match(summary.innerHTML, /Claude default/);
+  assert.match(summary.innerHTML, /Verification<\/b> Opus 5\.5 · medium/);
+  assert.ok(fallback.hidden);
+  elements.prModel.value = 'gpt-6.2-sol';
+  elements.prEffort.value = 'high';
+  render();
+  assert.match(summary.innerHTML, /PR<\/b> Opus 5\.5 · default effort \(fallback\)/);
+  assert.equal(fallback.hidden, false);
+  assert.equal(elements.prModel.value, 'gpt-6.2-sol');
+  assert.equal(elements.prEffort.value, 'high');
+});
 
 test('Model fields are native selects like Effort, and the datalist is gone', () => {
   assert.match(app, /<select name="\$\{role\}Model">\$\{modelOptions\}<\/select>/);

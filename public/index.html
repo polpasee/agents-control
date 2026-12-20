@@ -80,6 +80,14 @@
   </main>
 
   <main id="view-control" class="control" hidden>
+    <section id="attention" aria-labelledby="attention-title">
+      <div class="attention-head">
+        <h2 id="attention-title">Needs attention <span id="attention-count"></span></h2>
+        <button id="attention-toggle" aria-controls="attention-list" aria-expanded="false" hidden>Show all</button>
+      </div>
+      <div id="attention-list"></div>
+      <div id="attention-info" hidden></div>
+    </section>
     <div class="cr-graph-wrap">
       <div class="cr-topo">
         <div class="cr-topo-card" id="cr-topo-card">
@@ -457,15 +465,18 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
       </div>
       <div class="dialog-body">
         <section class="pane pane-input">
-          <div class="pane-label">Task Input</div>
           <label>Task Title<input name="title" required></label>
-          <label id="move-field" hidden>Move to<select name="status"></select></label>
+          <label>Repository<input name="repository" placeholder="owner/repo" list="repo-names"><datalist id="repo-names"></datalist></label>
+          <label>Description for Agent<textarea name="description" rows="6" placeholder="What should change? How will you know it works?"></textarea></label>
           <div class="row">
-            <label>Repository<input name="repository" placeholder="owner/repo" list="repo-names"><datalist id="repo-names"></datalist></label>
-            <label class="narrow">Priority<select name="priority"></select></label>
+            <label>Priority<select name="priority"></select></label>
+            <label id="move-field" hidden>Move to<select name="status"></select></label>
           </div>
-          <div class="role-grid" id="role-grid"></div>
-          <label>Description for Agent<textarea name="description" rows="9"></textarea></label>
+          <details id="agent-settings">
+            <summary>Advanced agent settings<span id="agent-summary"></span></summary>
+            <div class="role-grid" id="role-grid"></div>
+            <p class="hint" id="review-fallback" hidden>PR review uses Opus at its default effort when the selected model is outside the Claude family.</p>
+          </details>
         </section>
         <section class="pane pane-run" id="run-pane">
           <div class="pane-tabs" role="tablist">
