@@ -5,10 +5,10 @@ const R = (method, path, summary, { body, responses = { 200: 'OK' }, query } = {
 export const ROUTES = [
   R('get', '/api/meta', 'Statuses, priorities, efforts, suggested models and step names'),
   R('get', '/api/tasks', 'Every card, with derived metrics and queue positions'),
-  R('post', '/api/tasks', 'Create a card (title required)', { body: 'task fields', responses: { 201: 'Created', 400: 'Invalid' } }),
+  R('post', '/api/tasks', 'Create a card (title required)', { body: 'task fields', responses: { 201: 'Created or replayed', 400: 'Invalid', 409: 'State full, key reused with different input or original card deleted' } }),
   R('get', '/api/tasks/{id}', 'One card', { responses: { 200: 'OK', 404: 'Not found' } }),
-  R('patch', '/api/tasks/{id}', 'Change card fields; a new status is appended to statusHistory', { body: 'task fields and optional expected field values', responses: { 200: 'OK', 400: 'Invalid', 404: 'Not found', 409: 'State full or task changed' } }),
-  R('delete', '/api/tasks/{id}', 'Hide a card (its scored run stays in Performance)', { responses: { 204: 'Deleted', 404: 'Not found' } }),
+  R('patch', '/api/tasks/{id}', 'Change card fields; a new status is appended to statusHistory', { body: 'task fields, optional expected field values and agentId for the active reviewer reporting a merge', responses: { 200: 'OK', 400: 'Invalid', 404: 'Not found', 409: 'State full, task changed or manual completion during an active run' } }),
+  R('delete', '/api/tasks/{id}', 'Hide a card (its scored run stays in Performance)', { responses: { 204: 'Deleted', 404: 'Not found', 409: 'Agent still active' } }),
   R('post', '/api/tasks/{id}/steps', 'Report a workflow step', { body: 'step record', responses: { 201: 'Created', 404: 'Not found' } }),
   R('patch', '/api/tasks/{id}/steps/{index}', 'Change a step record', { body: 'step fields', responses: { 200: 'OK', 404: 'Not found' } }),
   R('post', '/api/tasks/claim', 'Claim the next todo for an agent', { body: '{ agentId, leaseSeconds?, repositories? }', responses: { 200: 'Claimed', 204: 'No todo left', 409: 'Explore full' } }),
@@ -26,7 +26,7 @@ export const ROUTES = [
   R('post', '/api/tasks/{id}/findings', 'The running Verifier\'s or reviewer\'s finding the PR does not fix: files a todo card (kind follow-up | out-of-scope | security) inheriting the parent\'s model/effort settings, deduplicated by normalized title, blocking out-of-scope chains and holding findings in open PR files', { body: '{ agentId, kind?, title, detail?, file? }', responses: { 200: 'Duplicate ({ id, title, kind, duplicate: true }) or HELD while PR is open ({ held: true, kind, file, reason })', 201: '{ id, title, kind }', 400: 'Bad kind, file or no title', 404: 'Not found', 409: 'No Verifier or reviewer running under that agentId, or out-of-scope card filing non-security finding', 501: 'Runner off' } }),
   R('post', '/api/tasks/{id}/review', 'Start the PR Review Agent of an active pr card (Step 5: review and merge)', { body: '{}', responses: { 201: 'Run started', 404: 'Not found', 409: 'Not reviewable', 501: 'Runner off' } }),
   R('post', '/api/tasks/{id}/cleanup', "Run a done card's post-merge cleanup again (PR MERGED check, worktree and branches, main checkout, migrate); the card's lastError keeps what still fails", { body: '{}', responses: { 200: '{ steps: [{ step, ok, error?, note? }] }', 404: 'Not found', 409: 'Not done / agent on it / no repository profile', 501: 'Runner off' } }),
-  R('post', '/api/tasks/{id}/stop', "Stop the card's agent (SIGTERM, SIGKILL after a grace period; force = SIGKILL now)", { body: '{ force? }', responses: { 200: 'Stopping', 409: 'No agent', 501: 'Runner off' } }),
+  R('post', '/api/tasks/{id}/stop', "Stop the card's agent (SIGTERM, SIGKILL after a grace period; force = SIGKILL now)", { body: '{ force?, runId?, deleteAfterStop? } Deletion requires the current runId and confirmed exit.', responses: { 200: 'Stopping', 204: 'Stopped and deleted', 400: 'Missing runId', 404: 'Task missing', 409: 'No matching run or stop unconfirmed', 501: 'Runner off' } }),
   R('post', '/api/tasks/{id}/pause', "Pause the card's agent (SIGSTOP); its claim stays alive", { body: '{}', responses: { 200: 'Paused', 409: 'No agent / already paused', 501: 'Runner off' } }),
   R('post', '/api/tasks/{id}/resume', "Resume the card's paused agent (SIGCONT)", { body: '{}', responses: { 200: 'Running', 409: 'No agent / not paused', 501: 'Runner off' } }),
   R('get', '/api/runs', 'Agent runs, newest first', { query: 'taskId?' }),
@@ -62,6 +62,10 @@ export function openapi() {
   const paths = {};
   for (const r of ROUTES) {
     const params = [...r.path.matchAll(/\{(\w+)\}/g)].map(([, name]) => ({ name, in: 'path', required: true, schema: { type: 'string' } }));
+    if (r.method === 'post' && r.path === '/api/tasks') params.push({
+      name: 'Idempotency-Key', in: 'header', description: 'Reuse only for retries with the same JSON payload.',
+      schema: { type: 'string', minLength: 1, maxLength: 128 },
+    });
     (paths[r.path] ??= {})[r.method] = {
       summary: r.summary,
       ...(params.length && { parameters: params }),

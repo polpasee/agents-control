@@ -51,11 +51,11 @@ function fmtDur(ms) {
 
 const fmtEvery = (sec) => fmtDur(sec * 1000).replace(/ 00[sm]$/, '');
 
-async function api(method, path, body) {
+async function api(method, path, body, headers) {
   const res = await fetch(`/api${path}`, {
     method,
     signal: method === 'GET' ? AbortSignal.timeout(12000) : undefined,
-    headers: body ? { 'content-type': 'application/json' } : {},
+    headers: body ? { 'content-type': 'application/json', ...headers } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
   if (res.status === 204) return null;
@@ -188,7 +188,7 @@ function agentControlsHtml(t) {
 
 async function agentAction(act, id, opts = {}) {
   if (act === 'log') return openLog(runsByTask.get(id), tasks.find((t) => t.id === id));
-  if (act === 'stop' && !confirmStop()) return;
+  if (act === 'stop' && (editingId !== id || !activeRunId() || !confirmAction('stop'))) return;
   if (act === 'start') {
     if (!dialog.open || editingId !== id || form.inert || !form.reportValidity() || form.elements.status.value !== 'todo') return;
     form.inert = true;
@@ -204,7 +204,7 @@ async function agentAction(act, id, opts = {}) {
     },
     verify: () => api('POST', `/tasks/${id}/verify`, {}),
     review: () => api('POST', `/tasks/${id}/review`, {}),
-    stop: () => api('POST', `/tasks/${id}/stop`, {}),
+    stop: () => api('POST', `/tasks/${id}/stop`, { runId: activeRunId() }),
     pause: () => api('POST', `/tasks/${id}/pause`, {}),
     resume: () => api('POST', `/tasks/${id}/resume`, {}),
   }[act];
@@ -221,6 +221,9 @@ async function agentAction(act, id, opts = {}) {
     if (act === 'start' && dialog.open && editingId === id) {
       $('#form-error').textContent = err.message;
       $('#start-override').hidden = !isQueueHoldOnly(err.data, id);
+    } else if (act === 'stop' && dialog.open && editingId === id) {
+      $('#form-error').textContent = err.message;
+      await load();
     } else {
       showToast(`${act}: ${err.message}`);
     }
@@ -228,13 +231,38 @@ async function agentAction(act, id, opts = {}) {
     if (act === 'start') form.inert = false;
   }
 }
-// A Stop is not undone by anything: say so in the button's own place instead of a browser dialog (which would block the page).
-let stopArmedAt = 0;
-function confirmStop() {
-  if (Date.now() - stopArmedAt < 4000) return true;
-  stopArmedAt = Date.now();
-  showToast('Press Stop again within 4 s to stop the agent');
-  return false;
+// A Stop or deletion must be confirmed on the same card and run, even across board refreshes.
+let pendingAction;
+function activeRunId() {
+  const run = runsByTask.get(editingId);
+  return ACTIVE_RUN.includes(run?.status) ? run.id : null;
+}
+
+function renderActions() {
+  const runId = activeRunId();
+  if (pendingAction && (pendingAction.id !== editingId || pendingAction.runId !== runId)) clearAction();
+  $('#log-stop').textContent = pendingAction?.action === 'stop' ? 'Confirm Stop' : '■ Stop';
+  const armed = pendingAction?.action === 'delete';
+  deleteBtn.classList.toggle('armed', armed);
+  deleteBtn.textContent = runId ? (armed ? 'Confirm Stop & Delete' : 'Stop & Delete') : (armed ? 'Confirm delete' : 'Delete');
+}
+
+function clearAction() {
+  clearTimeout(pendingAction?.timer);
+  pendingAction = null;
+}
+
+function confirmAction(action) {
+  const runId = activeRunId();
+  const confirmed = pendingAction?.action === action && pendingAction.id === editingId &&
+    pendingAction.runId === runId && Date.now() < pendingAction.until;
+  clearAction();
+  if (!confirmed) {
+    const timer = setTimeout(() => { clearAction(); renderActions(); }, 4000);
+    pendingAction = { action, id: editingId, runId, until: Date.now() + 4000, timer };
+  }
+  renderActions();
+  return confirmed;
 }
 
 // ---------- The agent log: a view-only terminal fed by Server-Sent Events ----------
@@ -346,6 +374,8 @@ function updateLogBar() {
   $('#log-status').dataset.run = run?.status ?? '';
   $('#log-pause').textContent = run?.status === 'paused' ? '▶ Resume' : '❚❚ Pause';
   $('#log-pause').hidden = $('#log-stop').hidden = !active;
+  form.elements.status.querySelector('[value="done"]').disabled = !!active;
+  renderActions();
 }
 
 // Opens the card on its Log tab (the card's Log button, an agent on the Control Room graph).
@@ -519,6 +549,9 @@ board.addEventListener('drop', async (e) => {
   const id = e.dataTransfer.getData('text/plain');
   const task = tasks.find((t) => t.id === id);
   const status = task && dropStatus(task, BOARD_COLUMNS.find((c) => c.key === col.dataset.col));
+  if (status === 'done' && ACTIVE_RUN.includes(runsByTask.get(id)?.status)) {
+    return showToast('Stop the active agent before moving this task to Completed.');
+  }
   if (status) {
     try {
       await api('PATCH', `/tasks/${id}`, { status, expected: { status: task.status } });
@@ -1138,7 +1171,7 @@ $('#role-grid').addEventListener('change', renderAgentSummary);
 $('#agent-settings').addEventListener('toggle', renderAgentSummary);
 const FORM_FIELDS =['title', 'repository', 'priority', 'description', ...ROLES.flatMap(([r]) => [`${r}Model`, `${r}Effort`])];
 const taskValues = () => Object.fromEntries((editingId ? [...FORM_FIELDS, 'status'] : FORM_FIELDS).map(f => [f, form.elements[f].value]));
-let originalTask, initialValues;
+let originalTask, initialValues, createKey;
 
 function updateStartLabel() {
   $('#start-task').textContent = Object.keys(changes(initialValues, taskValues())).length ? '▶ Save & Start' : '▶ Start';
@@ -1165,7 +1198,9 @@ async function saveEdits(starting) {
 }
 
 function openDialog(task) {
+  clearAction();
   editingId = task?.id ?? null;
+  createKey = task ? null : crypto.randomUUID();
   $('#dialog-title').innerHTML = dialogTitleHtml(task, esc);
   $('#form-error').textContent = '';
   for (const f of FORM_FIELDS) {
@@ -1184,8 +1219,6 @@ function openDialog(task) {
   deleteBtn.hidden = !task;
   $('#start-task').hidden = !meta.runnerEnabled || task?.status !== 'todo';
   $('#start-override').hidden = true;
-  deleteBtn.classList.remove('armed');
-  deleteBtn.textContent = 'Delete';
   renderRunDetail(task);
   showPaneTab('detail');
   dialog.showModal();
@@ -1197,7 +1230,7 @@ form.addEventListener('submit', async (e) => {
   if (form.inert) return;
   form.inert = true;
   try {
-    await (editingId ? saveEdits(false) : api('POST', '/tasks', taskValues()));
+    await (editingId ? saveEdits(false) : api('POST', '/tasks', taskValues(), { 'Idempotency-Key': createKey }));
     if (!editingId) resetFilters();
     dialog.close();
     await load();
@@ -1208,16 +1241,21 @@ form.addEventListener('submit', async (e) => {
   }
 });
 
-// Two clicks to delete, so no blocking confirm() is needed.
 deleteBtn.addEventListener('click', async () => {
-  if (!deleteBtn.classList.contains('armed')) {
-    deleteBtn.classList.add('armed');
-    deleteBtn.textContent = 'Confirm delete';
-    return;
+  if (form.inert || !editingId || !confirmAction('delete')) return;
+  const runId = activeRunId();
+  form.inert = true;
+  $('#form-error').textContent = runId ? 'Waiting for agent to stop…' : '';
+  try {
+    if (runId) await api('POST', `/tasks/${editingId}/stop`, { runId, deleteAfterStop: true });
+    else await api('DELETE', `/tasks/${editingId}`);
+    dialog.close();
+  } catch (err) {
+    $('#form-error').textContent = err.message;
+  } finally {
+    form.inert = false;
+    await load();
   }
-  await api('DELETE', `/tasks/${editingId}`);
-  dialog.close();
-  await load();
 });
 
 let toastTimer;
@@ -1507,7 +1545,7 @@ for (const link of document.querySelectorAll('[data-settings]')) link.addEventLi
 });
 $('#close-dialog').addEventListener('click', () => dialog.close());
 $('#cancel-dialog').addEventListener('click', () => dialog.close());
-dialog.addEventListener('close', () => { editingId = null; stopLog(); });
+dialog.addEventListener('close', () => { clearAction(); editingId = null; stopLog(); });
 dialog.addEventListener('cancel', e => { if (form.inert) e.preventDefault(); });
 // A click on the backdrop lands on the <dialog> itself, outside its box. Clicks inside bubble up with another target and are
 // ignored even if the box has since shrunk away from the pointer (switching to the shorter Log tab re-centres the dialog).

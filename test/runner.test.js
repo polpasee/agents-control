@@ -1389,7 +1389,10 @@ test('complete-nopr refuses non-holder, wrong states, expired lease, bad input; 
 
   // Frees coding slot and promotes a queued coding card
   for (const t of (await call('GET', '/tasks')).body.filter((x) => ['explore', 'plan', 'implement'].includes(x.status))) {
-    await call('PATCH', `/tasks/${t.id}`, { status: 'done' });
+    // Earlier Drain tests can leave a sleeping agent occupying the slot.
+    const run = runner.stop(t.id, { force: true });
+    if (run) await waitFor(() => store.getRun(run.id).status === 'stopped', 'coding slot released');
+    assert.equal((await call('PATCH', `/tasks/${t.id}`, { status: 'done' })).status, 200);
   }
   await call('PATCH', '/settings', { limits: { coding: 1 } });
   try {

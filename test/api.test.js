@@ -23,14 +23,31 @@ before(async () => {
 
 after(() => server.close());
 
-async function call(method, path, body) {
+async function call(method, path, body, headers = {}) {
   const res = await fetch(base + path, {
     method,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, body: res.status === 204 ? null : await res.json() };
 }
+
+test('a retried create returns one card, even after edits, and cannot resurrect a deleted card', async () => {
+  const post = (title, key = 'create-1') => call('POST', '/tasks', { title }, { 'Idempotency-Key': key });
+  assert.equal((await post('')).status, 400);
+  const [first, retry] = await Promise.all([post('Sample'), post('Sample')]);
+  assert.equal(first.status, 201);
+  const { id } = first.body;
+  assert.equal(retry.body.id, id);
+  await call('PATCH', `/tasks/${id}`, { title: 'Edited' });
+  assert.equal((await post('Sample')).body.title, 'Edited');
+  assert.equal((await post('Different')).status, 409);
+  await call('DELETE', `/tasks/${id}`);
+  assert.equal((await post('Sample')).status, 409);
+  const next = await post('Sample', 'create-2');
+  assert.notEqual(next.body.id, id);
+  await call('DELETE', `/tasks/${next.body.id}`);
+});
 
 test('create, move, and delete a task', async () => {
   const created = await call('POST', '/tasks', {
