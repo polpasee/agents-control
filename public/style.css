@@ -18,6 +18,9 @@
   --orange: oklch(75% 0.183 55.934);
   --pink: oklch(71.8% 0.202 349.761);
   --teal: oklch(77.7% 0.152 181.912);
+  --yellow: oklch(90.5% 0.182 98.111);
+  --fuchsia: oklch(74% 0.238 322.16);
+  --slate: oklch(70.4% 0.04 256.788);
   --text-primary: oklch(98.5% 0 0);
   --text-body: oklch(87.1% 0.006 286.286);
   --text-sub: oklch(70.5% 0.015 286.067);

@@ -360,7 +360,7 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
           <li>The reviewer reports Step 4 with a <code>score</code>. If the work goes back for rework, the next
             Implement and Verification runs use <code>"round":2</code>.
             <pre tabindex="0"><code>curl -sS -X POST "$BASE/tasks/$TASK_ID/steps" -H "Content-Type: application/json" \
-  -d '{"step":4,"model":"claude-opus-5-5","effort":"medium","score":8.5,"endedAt":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}'</code></pre></li>
+  -d '{"step":4,"model":"claude-opus-5-6","effort":"medium","score":8.5,"endedAt":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}'</code></pre></li>
           <li>Finish: send the summary and PR facts (they fill the Performance table) and move the card to Completed.
             <pre tabindex="0"><code>curl -sS -X PATCH "$BASE/tasks/$TASK_ID" -H "Content-Type: application/json" \
   -d '{"status":"done","summary":"Fixed the redirect loop; 3 files, tests pass.","pullRequestNumber":42,"workType":"bugfix","filesChanged":3,"additions":40,"deletions":5,"testFilesChanged":1,"hasMigration":false,"hasNewDependency":false}'</code></pre></li>

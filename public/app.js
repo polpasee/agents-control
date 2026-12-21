@@ -1293,14 +1293,14 @@ function buildForm() {
     <label>${label} Model<select name="${role}Model">${modelOptions}</select></label>
     <label>Effort<select name="${role}Effort">${effortOptions}</select></label>`).join('');
   for (const [role, label] of ROLES) {
-    form.elements[`${role}Model`].options[0].text = role === 'coding' ? 'Claude default' : 'Opus 5.5';
+    form.elements[`${role}Model`].options[0].text = role === 'coding' ? 'Claude default' : 'Opus 5.6';
     const effort = form.elements[`${role}Effort`];
     effort.options[0].text = 'Default';
     effort.setAttribute('aria-label', `${label} effort`);
   }
 }
 
-const NEW_TASK_DEFAULTS = { priority: 'normal', verificationModel: 'claude-opus-5-5', verificationEffort: 'medium', prModel: 'claude-opus-5-5' };
+const NEW_TASK_DEFAULTS = { priority: 'normal', verificationModel: 'claude-opus-5-6', verificationEffort: 'medium', prModel: 'claude-opus-5-6' };
 
 function renderAgentSummary() {
   const fields = form.elements;

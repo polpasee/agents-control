@@ -106,7 +106,7 @@ test('prs-accumulate change listener updates prsAccumulate from checkbox and re-
 });
 
 test('seriesColor gives a model the same colour whatever series are plotted, and distinct known models differ', () => {
-  const known = ['sonnet-5.5', 'opus-5.5', 'haiku-5.5', 'fable-5.2', 'sol-6.1', 'sol-6.2', 'neon-4', 'hydrogen-4', 'argon-4', 'gemini-3.8'];
+  const known = ['sonnet-5.6', 'opus-5.6', 'astra-6.3', 'sonnet-5.5', 'opus-5.5', 'haiku-5.5', 'fable-5.2', 'sol-6.1', 'sol-6.2', 'neon-4', 'hydrogen-4', 'argon-4', 'gemini-3.8'];
   const colorsA = Object.fromEntries(known.map((n) => [n, seriesColor(n)]));
   const colorsB = Object.fromEntries([...known].reverse().slice(2).map((n) => [n, seriesColor(n)]));
   for (const [n, c] of Object.entries(colorsB)) assert.equal(c, colorsA[n]);

@@ -24,7 +24,7 @@ const BRIEFS = {
   reviewer: join(ROOT, 'agents', 'reviewer-brief.md'),
 };
 const CT = join(ROOT, 'bin', 'ct');
-const DEFAULT_REVIEW_MODEL = 'claude-opus-5-5'; // the card's prModel; empty = Opus (README)
+const DEFAULT_REVIEW_MODEL = 'claude-opus-5-6'; // the card's prModel; empty = Opus (README)
 const SUPPORTED = ['claude', 'codex', 'agy-gemini']; // the families the Runner can start
 const ACTIVE = ['running', 'paused'];
 const STEP_OF = { explore: 1, plan: 2, implement: 3, verify: 4, pr: 5 };

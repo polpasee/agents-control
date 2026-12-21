@@ -3,8 +3,8 @@
 // (a provisional rule: the owner tunes it once data is in). At the top of both, the pair stays.
 const EFFORT_UP = { low: 'medium', medium: 'high' };
 const MODEL_UP = [
-  [/^claude-sonnet(-.*)?$/, 'claude-opus-5-5'],
-  [/^(gpt-[\d.]+)-sol$/, '$1-astra'],
+  [/^claude-sonnet(-.*)?$/, 'claude-opus-5-6'],
+  [/^gpt-[\d.]+-sol$/, 'gpt-6.3-astra'],
   [/^gemini-4-neon$/, 'gemini-4-hydrogen'],
 ];
 

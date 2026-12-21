@@ -23,6 +23,7 @@ export const prsStacks = (counts, accumulate, base = []) => counts.map((values, 
 
 // Fixed colour token per chart series name (Coding score by cost per task), so a model keeps its colour whatever else is plotted.
 const SERIES_COLOR_MAP = {
+  'sonnet-5.6': '--yellow', 'opus-5.6': '--fuchsia', 'astra-6.3': '--slate',
   'sonnet-5.5': '--orange', 'opus-5.5': '--purple', 'haiku-5.5': '--pink', 'fable-5.2': '--red',
   'sol-6.1': '--amber', 'sol-6.2': '--lime', 'neon-4': '--cyan', 'hydrogen-4': '--teal',
   'argon-4': '--green', 'gemini-3.8': '--blue',

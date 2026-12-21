@@ -41,12 +41,12 @@ test('the collapsed summary shows effective defaults and PR fallback without edi
   const render = runInNewContext(app.slice(app.indexOf('const NEW_TASK_DEFAULTS'), app.indexOf("$('#role-grid').addEventListener")) + '\nrenderAgentSummary', context);
   render();
   assert.match(summary.innerHTML, /Claude default/);
-  assert.match(summary.innerHTML, /Verification<\/b> Opus 5\.5 · medium/);
+  assert.match(summary.innerHTML, /Verification<\/b> Opus 5\.6 · medium/);
   assert.ok(fallback.hidden);
   elements.prModel.value = 'gpt-6.2-sol';
   elements.prEffort.value = 'high';
   render();
-  assert.match(summary.innerHTML, /PR<\/b> Opus 5\.5 · default effort \(fallback\)/);
+  assert.match(summary.innerHTML, /PR<\/b> Opus 5\.6 · default effort \(fallback\)/);
   assert.equal(fallback.hidden, false);
   assert.equal(elements.prModel.value, 'gpt-6.2-sol');
   assert.equal(elements.prEffort.value, 'high');
