@@ -192,8 +192,11 @@ try {
       assert.ok(box && box.x >= 0 && box.x + box.width <= width);
     }
     await view('control');
-    await p.waitForSelector('#control-summary');
-    assert.ok(await p.evaluate(() => document.querySelector('#control-summary').getBoundingClientRect().bottom <= document.querySelector('.cr-graph-wrap').getBoundingClientRect().top));
+    await p.waitForSelector('#control-summary b');
+    assert.ok(await p.evaluate(() => {
+      const [card, summary] = ['#cr-topo-card', '#control-summary'].map(s => document.querySelector(s).getBoundingClientRect());
+      return summary.left >= card.left && summary.right <= card.right && summary.top >= card.top && summary.bottom <= card.bottom;
+    }));
     await fits(p);
     await view('kanban');
     await fits(p);
