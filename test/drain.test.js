@@ -588,11 +588,11 @@ test('the new claim conditions are stored, shown in GET and refuse bad values', 
 });
 
 test('reviewerPlan: a Codex or AGY prModel falls back to Opus at its default effort, with a note', () => {
-  assert.deepEqual(reviewerPlan({}), { model: 'claude-opus-5-5', effort: undefined });
+  assert.deepEqual(reviewerPlan({}), { model: 'claude-opus-5-6', effort: undefined });
   assert.deepEqual(reviewerPlan({ prModel: 'claude-sonnet-5-5', prEffort: 'high' }), { model: 'claude-sonnet-5-5', effort: 'high' });
   for (const prModel of ['gpt-6.1-sol', 'gemini-3.8-flash']) {
     const plan = reviewerPlan({ prModel, prEffort: 'high' });
-    assert.deepEqual([plan.model, plan.effort], ['claude-opus-5-5', undefined]);
+    assert.deepEqual([plan.model, plan.effort], ['claude-opus-5-6', undefined]);
     assert.match(plan.note, new RegExp(`prModel ${prModel} is not a Claude model`));
   }
 });
@@ -833,7 +833,7 @@ test('a Codex prModel runs the reviewer on Opus at its default effort and the ru
   const id = (await call('POST', '/tasks', { title: 'codex pr model', repository: 'org/app', prModel: 'gpt-6.1-sol', prEffort: 'high' })).body.id;
   store.update(id, { status: 'pr', pullRequestNumber: 31 });
   const run = runner.review(id);
-  assert.deepEqual([run.model, run.effort, run.family], ['claude-opus-5-5', null, 'claude']);
+  assert.deepEqual([run.model, run.effort, run.family], ['claude-opus-5-6', null, 'claude']);
   assert.match(run.note, /prModel gpt-6\.1-sol is not a Claude model/);
   stopAll();
 });

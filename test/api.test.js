@@ -563,12 +563,15 @@ test('parses Codex rate limits, Claude /usage and AGY /usage output', () => {
 test('GET /api/meta suggests only the eight current models, in order', async () => {
   const { body } = await call('GET', '/meta');
   assert.deepEqual(body.models, [
-    'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol',
+    'claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'gpt-6.3-astra', 'gpt-6.2-sol',
     'gemini-4-neon', 'gemini-4-hydrogen',
   ]);
 });
 
 test('new model ids are priced and older priced ids keep their rows', () => {
+  assert.deepEqual(priceFor('claude-opus-5-6'), { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 });
+  assert.deepEqual(priceFor('claude-sonnet-5-6'), { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 });
+  assert.deepEqual(priceFor('gpt-6.3-astra'), { input: 8, cacheWrite: 10, cacheRead: 0.4, output: 40 });
   assert.deepEqual(priceFor('claude-fable-5-2'), { input: 10, cacheWrite: 12.5, cacheRead: 0.25, output: 50 });
   assert.deepEqual(priceFor('gpt-6.2-astra'), { input: 10, cacheWrite: 12.5, cacheRead: 1, output: 50 });
   assert.deepEqual(priceFor('gpt-6.2-sol'), { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 });

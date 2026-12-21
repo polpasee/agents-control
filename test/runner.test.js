@@ -481,7 +481,7 @@ test('Step 4: a failing verdict sends the findings back for a rework round; the 
   assert.deepEqual(t.workflowSteps.filter((s) => s.step === 3).map((s) => s.round), [1, 2]);
   assert.deepEqual(t.metrics.reviewRounds.map((r) => r.score), [5, 9]);
   assert.ok(t.workflowSteps.every((x) => x.roundModel === x.model && x.roundEffort === x.effort));
-  assert.deepEqual(t.workflowSteps.filter((x) => x.step === 4).map((x) => x.roundModel), ['claude-opus-5-5', 'claude-opus-5-5']);
+  assert.deepEqual(t.workflowSteps.filter((x) => x.step === 4).map((x) => x.roundModel), ['claude-opus-5-6', 'claude-opus-5-6']);
 });
 
 test('Step 4: after the last round a failing card goes on HOLD for the owner', async () => {
@@ -516,7 +516,7 @@ test('Step 4: failing rounds 1-4 run the Coder at sonnet:low, medium, high, opus
     ({ body: ver } = await call('POST', `/tasks/${task.id}/verify`, {}));
     await waitFor(async () => (await runStatus(ver.id)) === 'exited', `verifier round ${round}`);
   }
-  const ladder = ['claude-sonnet-5-5:low', 'claude-sonnet-5-5:medium', 'claude-sonnet-5-5:high', 'claude-opus-5-5:low', 'claude-opus-5-5:medium'];
+  const ladder = ['claude-sonnet-5-5:low', 'claude-sonnet-5-5:medium', 'claude-sonnet-5-5:high', 'claude-opus-5-6:low', 'claude-opus-5-6:medium'];
   assert.deepEqual(pairs, ladder);
   assert.equal((await call('GET', `/runs/${ver.id}`)).body.verdict.result, 'HOLD');
   const t = (await call('GET', `/tasks/${task.id}`)).body;
@@ -699,7 +699,7 @@ test('Step 5: review starts the PR Review Agent; its merge moves the card to don
   const { status, body: rev } = await call('POST', `/tasks/${task.id}/review`, { repository: REPO, pullRequestNumber: 7, head: 'a'.repeat(40) });
   assert.equal(status, 201);
   assert.equal(rev.kind, 'reviewer');
-  assert.equal(rev.model, 'claude-opus-5-5'); // an empty prModel is Opus
+  assert.equal(rev.model, 'claude-opus-5-6'); // an empty prModel is Opus
   assert.equal(rev.effort, 'low');
   await waitFor(async () => (await runStatus(rev.id)) === 'exited', 'reviewer');
   const done = (await call('GET', `/tasks/${task.id}`)).body;

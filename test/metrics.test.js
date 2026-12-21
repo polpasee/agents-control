@@ -152,7 +152,7 @@ test('performance uses card settings and defaults for missing verifier metadata 
 
   const [defaults] = performance([task]).rows;
   assert.equal(defaults.verifierFamily, 'opus');
-  assert.equal(defaults.verifierSeries, 'opus-5.5');
+  assert.equal(defaults.verifierSeries, 'opus-5.6');
   assert.equal(defaults.verifierEffort, 'medium');
 });
 
@@ -361,6 +361,7 @@ test('performance kpis counts local calendar days across midnight boundaries', (
 
 test('seriesName maps model ids to model + version', () => {
   const cases = {
+    'claude-sonnet-5-6': 'sonnet-5.6', 'claude-opus-5-6': 'opus-5.6', 'gpt-6.3-astra': 'astra-6.3',
     'claude-sonnet-5-5': 'sonnet-5.5', 'claude-opus-5-5': 'opus-5.5', 'claude-fable-5-2': 'fable-5.2', 'claude-haiku-5-5': 'haiku-5.5',
     'gpt-6.2-sol': 'sol-6.2', 'gpt-6.1-sol': 'sol-6.1', 'gpt-6.2-astra': 'astra-6.2',
     'gemini-4-neon': 'neon-4', 'gemini-4-argon': 'argon-4', 'gemini-4-hydrogen': 'hydrogen-4',

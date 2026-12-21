@@ -337,7 +337,7 @@ card by hand does not clear them.
 ```json
 {
   "step": 3, "sub": 1, "round": 1,
-  "model": "claude-sonnet-5-5", "effort": "medium",
+  "model": "claude-sonnet-5-6", "effort": "medium",
   "inputTokens": 200, "cacheWriteTokens": 1000, "cacheReadTokens": 5000, "outputTokens": 800,
   "startedAt": "2026-10-24T08:10:00Z", "endedAt": "2026-10-24T08:41:00Z",
   "score": null
@@ -354,13 +354,13 @@ card by hand does not clear them.
 - `score`: the reviewer's 0-10 score, on Step 4 records. One score per round is shown as
   "Review Score by Round"; the Performance score of a task is its first round's score, counted for the card's own coder model:effort (later rounds run an escalated Coder and never mix into that pair's stats).
 - `roundModel` / `roundEffort`: the model and effort the step's agent really ran with (they equal `model` / `effort`; kept apart so a rework round's escalated Coder reads clearly).
-- **Rework escalation:** `maxRounds` defaults to 5. Rounds 1-2 use the card's coding model:effort; each failed round from R2 on moves the next Coder up one step (`src/coder-ladder.js`): effort low → medium → high, then the model up one level (claude-sonnet → claude-opus, gpt-*-sol → gpt-*-astra, gemini-4-neon → gemini-4-hydrogen) with effort back at `low`; at the top of the ladder the pair stays. E.g. `sonnet:low` → R3 `sonnet:medium` → R4 `sonnet:high` → R5 `opus:low`. A stall respawn keeps its round's pair. After R5 fails the card goes on HOLD; the question lists every round's model:effort and score. Verifier and PR models are unchanged.
+- **Rework escalation:** `maxRounds` defaults to 5. Rounds 1-2 use the card's coding model:effort; each failed round from R2 on moves the next Coder up one step (`src/coder-ladder.js`): effort low → medium → high, then the model up one level (claude-sonnet → claude-opus, gpt-*-sol → gpt-6.3-astra, gemini-4-neon → gemini-4-hydrogen) with effort back at `low`; at the top of the ladder the pair stays. E.g. `sonnet:low` → R3 `sonnet:medium` → R4 `sonnet:high` → R5 `opus:low`. A stall respawn keeps its round's pair. After R5 fails the card goes on HOLD; the question lists every round's model:effort and score. Verifier and PR models are unchanged.
 
 Example: an agent reporting its start and end.
 
 ```sh
 curl -s -X POST localhost:6001/api/tasks/$ID/steps -H 'content-type: application/json' \
-  -d '{"step":4,"round":2,"model":"claude-opus-5-5","effort":"medium"}'
+  -d '{"step":4,"round":2,"model":"claude-opus-5-6","effort":"medium"}'
 # The response is the task; the new step's index is workflowSteps.length - 1 (say 6). Later:
 curl -s -X PATCH localhost:6001/api/tasks/$ID/steps/6 -H 'content-type: application/json' \
   -d '{"endedAt":"2026-10-24T09:19:00Z","inputTokens":40,"cacheReadTokens":1500000,"outputTokens":9000,"score":9}'
@@ -378,10 +378,13 @@ Cost uses provider list prices per million tokens (input / 5-minute cache write 
 |---|---|---|---|---|
 | claude-fable-5-2 | 10 | 12.50 | 0.25 | 50 |
 | claude-fable-5-1 | 10 | 12.50 | 0.25 | 50 |
+| claude-opus-5-6 | 4 | 5 | 0.20 | 20 |
+| claude-sonnet-5-6 | 2 | 2.50 | 0.10 | 10 |
 | claude-opus-5-5 | 4 | 5 | 0.20 | 20 |
 | claude-sonnet-5-5 | 2 | 2.50 | 0.20 | 10 |
 | claude-haiku-5-5 | 0.10 | 0.125 | 0.01 | 0.50 |
 | gpt-6.1-sol (codex-sol) | 2 | 2.50 | 0.10 | 10 |
+| gpt-6.3-astra | 8 | 10 | 0.40 | 40 |
 | gpt-6.2-astra | 10 | 12.50 | 1 | 50 |
 | gpt-6.2-sol | 2 | 2.50 | 0.10 | 10 |
 

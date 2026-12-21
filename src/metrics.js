@@ -2,11 +2,14 @@
 // so a step that is patched later (endedAt, tokens, score) never leaves a stale aggregate.
 import { spans } from '../public/journey.js';
 
-export const DEFAULT_VERIFY = ['claude-opus-5-5', 'medium']; // empty card verification settings (README)
+export const DEFAULT_VERIFY = ['claude-opus-5-6', 'medium']; // empty card verification settings (README)
 
 // USD per million tokens: input, 5-minute cache write, cache read, output (provider list price). Models not listed have no cost and show as unknown.
 const price = (input, cacheWrite, cacheRead, output) => ({ input, cacheWrite, cacheRead, output });
 export const PRICING = {
+  'claude-opus-5-6': price(4, 5, 0.2, 20),
+  'claude-sonnet-5-6': price(2, 2.5, 0.1, 10),
+  'gpt-6.3-astra': price(8, 10, 0.4, 40),
   // 5-2, 6.2-astra and 6.2-sol are priced like their predecessors (assumption, not confirmed by the owner).
   'claude-fable-5-2': price(10, 12.5, 0.25, 50),
   'gpt-6.2-astra': price(10, 12.5, 1, 50),
@@ -33,7 +36,7 @@ export const PRICING = {
 
 // Models suggested in the New/Edit Task dialog. Separate from PRICING: older ids stay priced for past steps.
 export const SUGGESTED_MODELS = [
-  'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol',
+  'claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'gpt-6.3-astra', 'gpt-6.2-sol',
   'gemini-4-neon', 'gemini-4-hydrogen',
 ];
 
