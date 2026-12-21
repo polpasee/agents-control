@@ -27,11 +27,19 @@ test('Phone (<=640px): the log is its own panel under the Topology card, outside
   assert.ok(!card.includes('cr-live-log'));
   const phone = css.slice(css.indexOf('@media (max-width: 640px) {\n  .cr-topo-card'));
   assert.match(phone.match(/\.cr-live-log\s*\{[^}]*\}/)[0], /position:\s*static/);
-  assert.match(phone, /\.cr-legend,[^{]*\.cr-hint\s*\{\s*display:\s*none/); // no legend, no hint
   assert.match(phone, /\.cr-graph \.agent-model\s*\{\s*display:\s*none/);
 });
 
-test('Phone: the graph (3D and 2D) is centred in the band between the stat strip and the FOCUS chips', () => {
+test('Topology card: the work summary replaces the legend and hint; on a phone it stays visible above the FOCUS chips', () => {
+  const html = read('index.html');
+  const card = html.slice(html.indexOf('id="cr-topo-card"'), html.indexOf('<section class="cr-panel cr-live-log"'));
+  assert.match(card, /class="cr-foot" id="control-summary"/);
+  assert.equal(html.match(/id="control-summary"/g).length, 1);
+  for (const f of ['index.html', 'app.js', 'style.css']) assert.doesNotMatch(read(f), /cr-legend|cr-hint/);
+  assert.match(css, /\.cr-focus:not\(:empty\) ~ \.cr-foot\s*\{\s*bottom:/);
+});
+
+test('Phone: the graph (3D and 2D) is centred in the band between the stat strip and the work summary', () => {
   const app = read('app.js'), js = read('topology3d.js');
   assert.match(app, /function topoBand\(el\)[\s\S]*if \(!isPhone\(\)\) return null/);
   assert.match(app, /band: \(\) => topoBand\(\$\('#cr-3d'\)\)/);

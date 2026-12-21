@@ -85,7 +85,6 @@
   </main>
 
   <main id="view-control" class="control" hidden>
-    <section id="control-summary" aria-label="Work summary"></section>
     <p id="health-warning" role="alert" hidden></p>
     <section id="attention" aria-labelledby="attention-title">
       <div class="attention-head">
@@ -106,13 +105,7 @@
           <canvas class="cr-3d" id="cr-3d" hidden aria-label="3D topology: the board, its cards, their agents, sub-agents and tools"></canvas>
           <div class="cr-tip" id="cr-tip" hidden></div>
           <div class="cr-focus" id="cr-focus" aria-label="Focus a card"></div>
-          <div class="cr-foot">
-            <div class="cr-legend" id="cr-legend" aria-hidden="true">
-              <span><i style="--c:#7dd3fc"></i>Implement</span><span><i style="--c:#fbbf24"></i>Verify</span><span><i style="--c:#22d3ee"></i>Agent</span>
-              <span><i style="--c:#e2e8f0"></i>Subagent</span><span><i style="--c:#b7f34a"></i>Tool</span><span><i class="queued"></i>Queued</span>
-            </div>
-            <div class="cr-hint" id="cr-hint" hidden>drag to turn · scroll to zoom · double-click to reset · click a card or an agent</div>
-          </div>
+          <section class="cr-foot" id="control-summary" aria-label="Work summary"></section>
         </div>
         <section class="cr-panel cr-live-log" id="cr-live-log" aria-labelledby="cr-live-title" hidden>
           <h3 id="cr-live-title">Log events</h3>

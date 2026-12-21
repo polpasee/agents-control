@@ -833,7 +833,6 @@ function renderControl() {
   const three = graphMode === '3d';
   $('#cr-graph').hidden = three;
   $('#cr-3d').hidden = !three;
-  $('#cr-hint').hidden = !three;
   const cards = graphModel(tasks, allRuns);
   runningAgents = cards.hub.running;
   renderFocus(cards);
@@ -1156,13 +1155,13 @@ function showControlLog(show) {
 const cssColor = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#888';
 const toolColor = () => SPACE.tool; // every tool is lime (a failed call is red)
 
-// Phone (<=640px): the free band inside `el` (the graph's frame) between the stat strip / view switch at the top and the FOCUS chips at
-// the bottom, as [top, bottom] px from el's top; the graph is centred in it. null elsewhere (desktop unchanged).
+// Phone (<=640px): the free band inside `el` (the graph's frame) between the stat strip / view switch at the top and the work summary
+// (above the FOCUS chips) at the bottom, as [top, bottom] px from el's top; the graph is centred in it. null elsewhere (desktop unchanged).
 function topoBand(el) {
   if (!isPhone()) return null;
   const box = el.getBoundingClientRect();
   const head = Math.max($('#cr-stats').getBoundingClientRect().bottom, $('#cr-views').getBoundingClientRect().bottom, $('.cr-calls')?.getBoundingClientRect().bottom ?? 0);
-  const foot = $('#cr-focus').childElementCount ? $('#cr-focus').getBoundingClientRect().top : box.bottom;
+  const foot = $('#control-summary').getBoundingClientRect().top;
   return foot > head ? [head - box.top, foot - box.top] : null;
 }
 // The 2D graph: the same band, by sizing its svg to it (the viewBox is centred in the svg).
