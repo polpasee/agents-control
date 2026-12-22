@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { BILLING } from '../src/gates.js';
 import { mergeReviewed } from '../src/merge.js';
 
 const head = 'a'.repeat(40);
@@ -39,6 +40,31 @@ test('merge refuses stale, unready, dirty, failed or unverified work before any 
     input.task.gates.fast = bad;
     await assert.rejects(mergeReviewed(input, run));
     assert.deepEqual(merges, []);
+  }
+});
+
+test('billing-blocked CI merges on the local gates; a real, unreadable or mixed failure does not', async () => {
+  const failed = (job) => ({ name: `job ${job}`, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/org/app/actions/runs/9/job/${job}` });
+  const note = (message) => JSON.stringify([[{ annotation_level: 'failure', message }]]);
+  const attempt = async (notes, { state = 'UNSTABLE', gates = {} } = {}) => {
+    const { input, info, run, merges } = fixture();
+    Object.assign(info, { mergeStateStatus: state, statusCheckRollup: [...notes.map((_, i) => failed(i)), { ...success, conclusion: 'SKIPPED' }] });
+    Object.assign(input.task.gates, gates);
+    const error = await mergeReviewed(input, async (bin, args) => {
+      if (args[0] !== 'api') return run(bin, args);
+      const text = notes[args.at(-1).match(/^repos\/org\/app\/check-runs\/(\d+)\/annotations/)[1]];
+      if (text === null) throw new Error('unreadable');
+      return text;
+    }).then(() => null, (err) => err);
+    return { error, merged: merges.length };
+  };
+  const billing = note(`${BILLING}. Please check the settings`);
+  assert.deepEqual(await attempt([billing, billing]), { error: null, merged: 1 });
+  for (const [notes, options] of [[[billing, note('expected 1')]], [[billing, null]], [[note('expected 1')]],
+    [[billing], { state: 'BLOCKED' }], [[billing], { state: 'BEHIND' }], [[billing], { gates: { full: null } }], [[billing], { gates: { build: null } }]]) {
+    const { error, merged } = await attempt(notes, options);
+    assert.ok(error);
+    assert.equal(merged, 0);
   }
 });
 
