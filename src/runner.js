@@ -1045,7 +1045,8 @@ export function createRunner(store, {
     const add = (task, action) => {
       const role = task.heldFrom === 'pr' ? 'review' : task.heldFrom === 'verify' ? 'verify' : action;
       const kind = role === 'review' ? 'reviewer' : role === 'verify' ? 'verifier' : 'coder';
-      const family = familyOf(kind === 'reviewer' ? reviewerPlan(task).model : kind === 'verifier' ? task.verificationModel : task.codingModel);
+      const round = action === 'rework' ? (latestRun(task.id)?.round ?? 1) + (reworkDue(task) ? 1 : 0) : 1;
+      const family = familyOf(kind === 'reviewer' ? reviewerPlan(task).model : kind === 'verifier' ? task.verificationModel : coderForRound(task, round).model);
       const { id, title, repository, pullRequestNumber } = task;
       const target = kind === 'reviewer' ? { repository, pullRequestNumber, head: probes.prHead(repository, pullRequestNumber) } : undefined;
       if (target && !target.head) {

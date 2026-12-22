@@ -20,7 +20,7 @@ Agreed with the owner on 2026-11-24. Status is kept here so no agreed feature is
 | 13 | OpenAPI at `/api/openapi.json`, checked against the real routes and the page's calls | done | `src/openapi.js` |
 | 14 | Legacy card creation tool | removed | Use the board API |
 | 15 | Codex / Gemini runners | later | |
-| 16 | Step 4 Verification as its own agent (the card's Verification model): `ct verdict` scores 0-10; PASS opens the PR, REWORK sends the findings to the next Coder round, HOLD after `maxRounds` (Settings: pass score 8, 5 rounds; the Coder escalates from round 3). The board writes every step record (time, tokens by kind, model, score), so card metrics and Performance fill in | done | `runner.verify()` / `verdict()`, `agents/verifier-brief.md` |
+| 16 | Step 4 Verification as its own agent (the card's Verification model): `ct verdict` scores 0-10; PASS opens the PR, REWORK sends the findings to the next Coder round, HOLD after `maxRounds` (Settings: pass score 8, 5 rounds; the Coder escalates from round 2). The board writes every step record (time, tokens by kind, model, score), so card metrics and Performance fill in | done | `runner.verify()` / `verdict()`, `agents/verifier-brief.md` |
 
 Drain safety: a card whose last run failed or was stopped is never retried by Drain (`LAST-RUN-FAILED`; the Run button still can),
 and a card whose agent is still alive is never started twice (`AGENT-ACTIVE`, `run` answers 409).
