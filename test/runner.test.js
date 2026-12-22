@@ -504,7 +504,7 @@ test('Step 4: after the last round a failing card goes on HOLD for the owner', a
 
 const coderPair = (run) => `${run.model}:${run.effort}`;
 
-test('Step 4: failing rounds 1-4 run the Coder at sonnet:low, medium, high, opus:low, opus:medium; a failing R5 goes on HOLD listing every round', async () => {
+test('Step 4: failing rounds 1-4 run the Coder at sonnet:low, medium, high, opus:medium, opus:high; a failing R5 goes on HOLD listing every round', async () => {
   const task = await card('holdme ladder', { codingModel: 'claude-sonnet-5-5', codingEffort: 'low' });
   const pairs = [];
   let ver;
@@ -516,7 +516,7 @@ test('Step 4: failing rounds 1-4 run the Coder at sonnet:low, medium, high, opus
     ({ body: ver } = await call('POST', `/tasks/${task.id}/verify`, {}));
     await waitFor(async () => (await runStatus(ver.id)) === 'exited', `verifier round ${round}`);
   }
-  const ladder = ['claude-sonnet-5-5:low', 'claude-sonnet-5-5:medium', 'claude-sonnet-5-5:high', 'claude-opus-5-6:low', 'claude-opus-5-6:medium'];
+  const ladder = ['claude-sonnet-5-5:low', 'claude-sonnet-5-5:medium', 'claude-sonnet-5-5:high', 'claude-opus-5-6:medium', 'claude-opus-5-6:high'];
   assert.deepEqual(pairs, ladder);
   assert.equal((await call('GET', `/runs/${ver.id}`)).body.verdict.result, 'HOLD');
   const t = (await call('GET', `/tasks/${task.id}`)).body;
@@ -526,6 +526,29 @@ test('Step 4: failing rounds 1-4 run the Coder at sonnet:low, medium, high, opus
   const q = t.needsInput.question;
   assert.match(q, /Step 4 failed 5 round\(s\)/);
   ladder.forEach((p, i) => assert.ok(q.includes(`R${i + 1} ${p} 5/10`), `${q} lists R${i + 1} ${p}`));
+});
+
+test('a Gemini card that fails at high runs its next round on Opus: another family and CLI, also in the Drain preview', async () => {
+  const task = await card('holdme neon', { codingModel: 'gemini-4-neon', codingEffort: 'medium' });
+  const runs = [];
+  for (let round = 1; round <= 3; round++) {
+    if (round === 3) {
+      await call('PATCH', '/claim-conditions', { familyCaps: { claude: 1 } });
+      const next = await card('ok after neon', { codingModel: 'claude-sonnet-5-6' });
+      const preview = runner.previewDrain();
+      assert.ok(preview.plan.some((p) => p.id === task.id && p.action === 'rework'));
+      assert.ok(!preview.plan.some((p) => p.id === next.id), 'the Opus round takes the one Claude slot');
+      await call('PATCH', '/claim-conditions', { familyCaps: { claude: null } });
+      await call('DELETE', `/tasks/${next.id}`);
+    }
+    const { body: coder } = await call('POST', `/tasks/${task.id}/run`, {});
+    runs.push(`${coder.family} ${coderPair(coder)}`);
+    await waitFor(async () => (await runStatus(coder.id)) === 'exited', `coder round ${round}`);
+    if (round === 3) break;
+    const { body: ver } = await call('POST', `/tasks/${task.id}/verify`, {});
+    await waitFor(async () => (await runStatus(ver.id)) === 'exited', `verifier round ${round}`);
+  }
+  assert.deepEqual(runs, ['agy-gemini gemini-4-neon:medium', 'agy-gemini gemini-4-neon:high', 'claude claude-opus-5-6:medium']);
 });
 
 test('a Coder stopped as stalled in round 3 respawns in place with that round\'s escalated pair, not the card\'s', async () => {
