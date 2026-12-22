@@ -140,6 +140,36 @@ test('performance scores the first review round, counted for the card\'s R1 pair
   assert.equal(row.effort, 'low');
 });
 
+test('performance series count every scored round for the pair that ran it, at that round\'s cost', () => {
+  const task = scoredTask('all-rounds', { score: 6, completedAt: '2026-11-24T02:00:00Z' });
+  const [implement, review] = task.workflowSteps;
+  task.workflowSteps.push(
+    { ...implement, round: 2, effort: 'medium', inputTokens: 250_000 },
+    { ...review, round: 2, score: 7 },
+    { ...implement, round: 3, model: 'claude-opus-5-5', effort: 'medium' },
+    { ...review, round: 3, score: 8 },
+    { ...implement, round: 4, model: 'claude-opus-5-5', effort: 'medium', inputTokens: 1_000_000 },
+    { ...review, round: 4, score: 9 },
+  );
+  const { rows, series } = performance([task]);
+  assert.deepEqual(series, [
+    { name: 'opus-5.5', points: [{ effort: 'medium', cost: 3, score: 8.5, n: 2 }] },
+    { name: 'sonnet-5.5', points: [{ effort: 'medium', cost: 0.5, score: 7, n: 1 }, { effort: 'low', cost: 1, score: 6, n: 1 }] },
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].score, 6);
+});
+
+test('performance series give a shared round to the pair that spent the most and skip a round with no Implement step', () => {
+  const task = scoredTask('shared', { score: 6, completedAt: '2026-11-24T02:00:00Z' });
+  const [implement, review] = task.workflowSteps;
+  task.workflowSteps.push(
+    { ...implement, sub: 2, model: 'claude-opus-5-5', effort: 'high' },
+    { ...review, round: 2, score: 9 },
+  );
+  assert.deepEqual(performance([task]).series, [{ name: 'opus-5.5', points: [{ effort: 'high', cost: 2, score: 6, n: 1 }] }]);
+});
+
 test('performance uses card settings and defaults for missing verifier metadata on deleted cards', () => {
   const task = scoredTask('historical-review', { verifyModel: '', completedAt: '2026-11-24T02:00:00Z' });
   task.deletedAt = '2026-11-24T03:00:00Z';

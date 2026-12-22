@@ -352,7 +352,7 @@ card by hand does not clear them.
 - `round`: rework loops. The first Implement/Verification pass is round 1 (default), the next is
   `round: 2`, and so on.
 - `score`: the reviewer's 0-10 score, on Step 4 records. One score per round is shown as
-  "Review Score by Round"; the Performance score of a task is its first round's score, counted for the card's own coder model:effort (later rounds run an escalated Coder and never mix into that pair's stats).
+  "Review Score by Round"; the Performance score of a task is its first round's score, counted for the card's own coder model:effort (later rounds run an escalated Coder and never mix into that pair's stats). The Coding score chart counts every round, each for the pair that ran it.
 - `roundModel` / `roundEffort`: the model and effort the step's agent really ran with (they equal `model` / `effort`; kept apart so a rework round's escalated Coder reads clearly).
 - **Rework escalation:** `maxRounds` defaults to 5. Round 1 uses the card's coding model:effort; each failed round moves the next Coder up one step (`src/coder-ladder.js`): effort low → medium → high on the card's own model, then `claude-opus-5-6` at `medium`, then `high`, where it stays. A card already on Opus or Fable keeps its model and stays at `high`. E.g. `neon:medium` → R2 `neon:high` → R3 `opus:medium` → R4 `opus:high`. A stall respawn keeps its round's pair. After R5 fails the card goes on HOLD; the question lists every round's model:effort and score. Verifier and PR models are unchanged.
 
@@ -397,11 +397,14 @@ leaves some steps out is shown with a `+`.
 `GET /api/performance` covers every task with at least one scored review round, deleted cards included.
 
 - **Range filter (`?range=today|week|month|quarter|all`):** filters by each row's `completedAt` (and PR merge day on `/api/prs-per-day`) in local calendar days of the server time zone (`today` = today's local day; `week` = the last 7 local days including today; `month` = the last 30 local days including today; `quarter` = the last 90 local days including today; `all` = everything for `/api/performance` and 365 local days for `/api/prs-per-day`, API default). It filters `/api/performance` (`rows`, `series`, `kpis` and `trends`) and `/api/prs-per-day` (`from`, `days`, `maxPerDay` and `avgPerDay`). On the Performance tab, **Today | Week | Month | Quarter | All** tabs sit at the right end of the Token Checkup row (default tab **Month**), and switching tabs resets the pager to page 1.
-- **Coder:** `codingModel`/`codingEffort`, or the first Implement agent's model/effort. The chart
+- **Coder:** `codingModel`/`codingEffort`, or the first Implement agent's model/effort. A
   series is the coder's model + version (`sonnet-5.5`, `opus-5.5`, `sol-6.2`, `sol-6.1`, `neon-4`, `gemini-3.8`, ...; row field `series`, from the model id after aliasing). Each series name has a fixed chart colour (`seriesColor()` in `public/format.js`, not its position in the legend); names without a fixed colour get one by hashing the name. Rows still carry `family` (`opus`, `codex-sol`, ...) unchanged.
 - **Cost per task:** the coder family's Implement-step spend over every round. A task with an
-  unpriced Implement agent stays in the table with no cost but is left off the chart.
-- **Chart point:** mean cost (x, log scale), mean score (y, each task's first-round score) and task count per series + effort.
+  unpriced Implement agent stays in the table with no cost.
+- **Chart point:** mean cost (x, log scale), mean score (y) and count of scored review rounds per series + effort. Every
+  round of a card counts, for the model:effort recorded on that round's Implement step (the card's effort when the step
+  has none), at that pair's Implement spend in that round; if several pairs worked in one round, the one that spent the
+  most takes it. A scored round with no Implement step, no effort or no known price is left off.
 - **Table row:** PR, completed time (GMT+7), task, model:effort, score (first round, with the reviewer's fixes), cost,
   attempts (number of Implement rounds) and the PR fields; newest first. The API row also carries `rounds`
   (Verification rounds), `verifyCost` (their summed cost; `cost` and `verifyCost` are unchanged), `allStepsCost`
@@ -423,7 +426,7 @@ leaves some steps out is shown with a `+`.
   repositories per day and takes the peak, and **Avg merged PRs / day** (`avgPerDay`) divides total merged PRs by
   calendar days from the first merge day to `to` inclusive.
 
-- **Trend charts (`trends`):** three line charts in one row under **Coding score by cost per task** (stacked on a narrow
+- **Trend charts (`trends`):** three line charts in one row under **Coding score by cost per round** (stacked on a narrow
   screen): **Review rounds per card**, **Average time per step** (Steps 1-3, Step 4, Step 5) and **Wait and total time**
   (Queue wait, Total). `trends` is an array, ascending, of one entry per local `completedAt` day with a
   done row (`done: true`) in the selected range: `{ day: 'YYYY-MM-DD', n, rounds, steps13, step4, step5, queue, total }`,
