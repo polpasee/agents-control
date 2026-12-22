@@ -2192,7 +2192,7 @@ function renderChart(series) {
   const el = $('#perf-chart');
   const points = series.flatMap((s) => s.points);
   if (!points.length) {
-    el.innerHTML = '<p class="empty">No scored tasks with a known API price yet.</p>';
+    el.innerHTML = '<p class="empty">No scored rounds with a known API price yet.</p>';
     return;
   }
   const width = el.clientWidth - 24;
@@ -2236,7 +2236,7 @@ function renderChart(series) {
   }
   parts.push(`<line class="axis-line" x1="${left}" x2="${right}" y1="${bottom}" y2="${bottom}"/>`);
   parts.push(`<line class="axis-line" x1="${left}" x2="${left}" y1="${plotTop}" y2="${bottom}"/>`);
-  parts.push(svgText((left + right) / 2, bottom + 44, 'axis-text', 'Average cost per task (USD, log scale)', 'text-anchor="middle"'));
+  parts.push(svgText((left + right) / 2, bottom + 44, 'axis-text', 'Average cost per round (USD, log scale)', 'text-anchor="middle"'));
   parts.push(svgText(16, (plotTop + bottom) / 2, 'axis-text', 'Review score (0–10)',
     `text-anchor="middle" transform="rotate(-90 16 ${(plotTop + bottom) / 2})"`));
 
@@ -2263,7 +2263,7 @@ function renderChart(series) {
     for (const p of s.points) {
       const px = x(p.cost);
       const py = y(p.score);
-      const tip = `${s.name}${p.effort ? `:${effortLabel(p.effort)}` : ''} · avg $${p.cost.toFixed(2)} per task · avg score ${p.score.toFixed(1)} · ${p.n} task${p.n > 1 ? 's' : ''}`;
+      const tip = `${s.name}${p.effort ? `:${effortLabel(p.effort)}` : ''} · avg $${p.cost.toFixed(2)} per round · avg score ${p.score.toFixed(1)} · ${p.n} round${p.n > 1 ? 's' : ''}`;
       parts.push(`<g><title>${esc(tip)}</title>
         <circle cx="${px}" cy="${py}" r="12" fill="transparent"/>
         <circle class="point" cx="${px}" cy="${py}" r="5" fill="${color}" stroke="var(--surface-1)" stroke-width="2"/></g>`);
@@ -2283,7 +2283,7 @@ function renderChart(series) {
   });
 
   el.innerHTML = `<svg viewBox="0 0 ${width} ${height}" height="${height}" role="img"
-    aria-label="Review score by average cost per task, one line per coder model">${parts.join('')}</svg>`;
+    aria-label="Review score by average cost per round, one line per coder model">${parts.join('')}</svg>`;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

@@ -282,16 +282,37 @@ export function performanceTrends(rows) {
 export const PERFORMANCE_RANGES = ['today', 'week', 'month', 'quarter', 'all'];
 export const RANGE_DAYS = { today: 1, week: 7, month: 30, quarter: 90 };
 
+// Every scored review round of a task with the Coder that ran it: the model:effort recorded on the same round's
+// Implement step (the card's effort when the step has none) and what that pair spent there. When several pairs
+// shared a round, the one that spent the most takes it. A round with no Implement step, no effort or no known price
+// cannot be placed and is left out.
+function coderRounds(task, m) {
+  const implement = new Map(m.groups.filter((g) => g.step === 3).map((g) => [g.round, g]));
+  return m.reviewRounds.flatMap(({ round, score }) => {
+    if (score === null) return [];
+    const pairs = new Map();
+    for (const a of implement.get(round)?.agents ?? []) {
+      const series = seriesName(a.model);
+      const effort = a.effort || task.codingEffort;
+      const key = `${series}\0${effort}`;
+      const p = pairs.get(key) ?? { series, effort, score, cost: 0 };
+      p.cost += a.cost ?? NaN;
+      pairs.set(key, p);
+    }
+    return [...pairs.values()].filter((p) => p.series && p.effort && p.cost > 0).sort((a, b) => b.cost - a.cost).slice(0, 1);
+  });
+}
+
 // One row per task with a review score (its first scored round), plus chart points grouped by
-// coder family + effort.
-// Cost is the coder's Implement-step spend only (every round), so models are compared on the
-// work they were picked for; a task with an unpriced Implement agent stays in the table but
-// is left off the chart.
+// coder series + effort over every scored round (coderRounds).
+// A row's cost is the coder's Implement-step spend only (every round), so models are compared on the
+// work they were picked for; a task with an unpriced Implement agent stays in the table with no cost.
 // stateMinutes splits the status history as the card's journey does (spans): a state's Queue wait is
 // <state>Queued. A card can queue on implement, verify or pr. A card not yet done counts to now,
 // or to its deletedAt once deleted.
 export function performance(tasks, now = Date.now(), range = 'all') {
   const rows = [];
+  const roundsByTask = new Map();
   for (const task of tasks) {
     const m = summarize(task);
     const scores = m.reviewRounds.map((r) => r.score).filter((x) => x !== null);
@@ -316,6 +337,7 @@ export function performance(tasks, now = Date.now(), range = 'all') {
       if (span.queue) stateMs[`${span.status}Queued`] += span.queue;
     }
 
+    roundsByTask.set(task.id, coderRounds(task, m));
     rows.push({
       taskId: task.id,
       title: task.title,
@@ -352,8 +374,7 @@ export function performance(tasks, now = Date.now(), range = 'all') {
   const filtered = days ? rows.filter((r) => localDayNumber(Date.parse(r.completedAt)) >= minDay) : rows;
 
   const bySeries = new Map();
-  for (const r of filtered) {
-    if (r.cost === null || !r.series || !r.effort) continue;
+  for (const r of filtered.flatMap((row) => roundsByTask.get(row.taskId))) {
     if (!bySeries.has(r.series)) bySeries.set(r.series, new Map());
     const points = bySeries.get(r.series);
     const p = points.get(r.effort) ?? { effort: r.effort, cost: 0, score: 0, n: 0 };

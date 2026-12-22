@@ -260,11 +260,11 @@ test('performance groups scored tasks by coder and keeps deleted cards', async (
   assert.ok(row(c).allStepsCost > row(c).cost + row(c).verifyCost);
   assert.ok(Math.abs(row(c).allStepsCost - (row(c).cost + row(c).verifyCost + 1)) < 1e-9);
 
-  // Costs $1, $3, $2 and lowest-round scores 8, 10, 6 average to one point; D has no price.
+  // Every round counts: costs $1, $3, $1, $1 and scores 8, 10, 6, 9 average to one point; D has no price.
   const codex = body.series.find((s) => s.name === 'sol-6.1');
   assert.equal(row(a).family, "codex-sol");
   assert.equal(row(a).series, "sol-6.1");
-  assert.deepEqual(codex.points, [{ effort: 'low', cost: 2, score: 8, n: 3 }]);
+  assert.deepEqual(codex.points, [{ effort: 'low', cost: 1.5, score: 8.25, n: 4 }]);
   assert.ok(!body.series.some((s) => s.name === 'mystery'));
 });
 
