@@ -97,6 +97,12 @@ export function failedVerdict(c, annotations) {
   return failures.length && failures.every((n) => String(n.message).startsWith(BILLING)) ? 'billing' : 'red';
 }
 
+// The GitHub API path of a check's annotations, or null when the check is not a check run of `repo`.
+export function annotationsPath(c, repo) {
+  const m = (c.detailsUrl ?? '').match(new RegExp(`^https://github\\.com/${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(?:actions/runs/\\d+/job|runs)/(\\d+)(?:[/?#]|$)`, 'i'));
+  return m && `repos/${repo}/check-runs/${m[1]}/annotations?per_page=100`;
+}
+
 // The PR's checks -> { result: GREEN | BILLING | PENDING | RED | UNKNOWN, names }. Zero checks is UNKNOWN, never a pass;
 // a mix of billing and real failures is RED. annotationsOf(check) gives the check's annotations or null.
 export function ciVerdict(checks, annotationsOf) {

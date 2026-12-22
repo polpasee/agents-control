@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { gateCommand, localGatesPass, ciVerdict } from './gates.js';
+import { annotationsPath, gateCommand, localGatesPass, ciVerdict } from './gates.js';
 import { worktreeOf } from './worktrees.js';
 
 function command(bin, args, cwd, input) {
@@ -38,10 +38,19 @@ export async function mergeReviewed({ task, profile, head, stillCurrent, beforeM
   if (!local.ok) throw new Error('Missing current gates: ' + local.missing.join(', '));
   const info = await view('number,state,isDraft,mergeStateStatus,headRefOid,statusCheckRollup,headRefName,title,body');
   if (info.number !== task.pullRequestNumber || info.state !== 'OPEN' || info.isDraft !== false ||
-      info.mergeStateStatus !== 'CLEAN' || info.headRefOid !== head) throw new Error('PR changed or not ready to merge.');
+      info.headRefOid !== head) throw new Error('PR changed or not ready to merge.');
   const checks = info.statusCheckRollup;
-  if (ciVerdict(checks, () => null).result !== 'GREEN' ||
-      !checks.some(c => c.__typename === 'StatusContext' ? c.state === 'SUCCESS' : c.conclusion === 'SUCCESS')) {
+  const annotations = new Map();
+  for (const c of Array.isArray(checks) ? checks : []) {
+    const path = c.conclusion === 'FAILURE' && annotationsPath(c, task.repository);
+    if (path) annotations.set(c, await gh('api', '--paginate', '--slurp', path).then(raw => JSON.parse(raw).flat()).catch(() => null));
+  }
+  const { result: ci } = ciVerdict(checks, c => annotations.get(c) ?? null);
+  // Billing-blocked CI never started: the local gates checked above decide. GitHub reports such a PR as UNSTABLE.
+  const billing = ci === 'BILLING';
+  if (info.mergeStateStatus !== 'CLEAN' && !(billing && info.mergeStateStatus === 'UNSTABLE')) throw new Error('PR changed or not ready to merge.');
+  if (!billing && (ci !== 'GREEN' ||
+      !checks.some(c => c.__typename === 'StatusContext' ? c.state === 'SUCCESS' : c.conclusion === 'SUCCESS'))) {
     throw new Error('Wait for successful CI on the current commit.');
   }
   const hooks = await git('config', '--default', '', '--get', 'core.hooksPath');
