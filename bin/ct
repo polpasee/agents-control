@@ -5,7 +5,7 @@ const url = process.env.CT_URL || 'http://127.0.0.1:6001';
 const id = process.env.CT_TASK_ID;
 const agentId = process.env.CT_AGENT_ID;
 const [cmd, ...rest] = process.argv.slice(2);
-const { GATE_NAMES, HEAVY, REQUIRED, gateCommand, heavyLock, ciVerdict, localGatesPass, overlap, reusableGate, hookCovered } = await import(new URL('../src/gates.js', import.meta.url));
+const { GATE_NAMES, HEAVY, REQUIRED, gateCommand, heavyLock, annotationsPath, ciVerdict, localGatesPass, overlap, reusableGate, hookCovered } = await import(new URL('../src/gates.js', import.meta.url));
 const { spawnSync } = await import('node:child_process');
 const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs');
 
@@ -109,8 +109,8 @@ async function ci(pr) {
     if (check.status !== 0) fail('STOP: PR privacy check failed; do not merge');
   }
   const annotationsOf = (c) => {
-    const m = (c.detailsUrl ?? '').match(new RegExp(`^https://github\\.com/${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(?:actions/runs/\\d+/job|runs)/(\\d+)(?:[/?#]|$)`, 'i'));
-    const pages = m && ghJson('api', '--paginate', '--slurp', `repos/${repo}/check-runs/${m[1]}/annotations?per_page=100`);
+    const path = annotationsPath(c, repo);
+    const pages = path && ghJson('api', '--paginate', '--slurp', path);
     return Array.isArray(pages) ? pages.flat() : null;
   };
   const { result, names } = ciVerdict(view.statusCheckRollup, annotationsOf);
@@ -120,7 +120,7 @@ async function ci(pr) {
   const { task, profile } = await profileOf();
   const local = localGatesPass(task.gates, view.headRefOid, profile);
   if (!local.ok) fail(`LOCAL-GATES MISSING ${local.missing.join(', ')} on ${view.headRefOid.slice(0, 12)}: run ct gate on the PR head, then ct ci again`);
-  console.log(`LOCAL-GATES ok on ${view.headRefOid.slice(0, 12)}: CI is billing-blocked. Wait for green checks before merging.`);
+  console.log(`LOCAL-GATES ok on ${view.headRefOid.slice(0, 12)}: CI is billing-blocked, these gates are the merge gate.`);
 }
 
 async function call(method, path, body) {

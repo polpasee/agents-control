@@ -29,8 +29,8 @@ In those repositories, rerun `{{ct}} ci {{pr}}` after any PR edit to check the c
      build: {{gateBuild}} · e2e: {{gateE2e}} (CI clone: {{ciPath}}). Every gate records its result against that HEAD; a gate that already passed
      on the same tree prints `reused` and does not run again. `STOP: NO-GATE <name>` (exit 4): do not merge, comment why. `SKIP-GATE`: say so in
      the PR. If a gate fails due to a timeout under heavy machine load, re-run it once before treating it as a failure. A new commit or rebase means the gates again.
-   - Run `{{ct}} ci {{pr}}`. Wait for green CI. Report any failures or billing blocks.
-5. Run `{{ct}} merge <number of defects you fixed>` once. The board checks the active reviewer, current gates, PR, privacy rules and green checks on the exact local commit before merging. Never merge directly or patch the task to done.
+   - Run `{{ct}} ci {{pr}}`. `CI GREEN`, or `CI BILLING` with `LOCAL-GATES ok` (GitHub never started the jobs, the local gates decide): go on to the merge without asking the owner, and for billing say so in the PR body. `PENDING`: wait and run it again. Anything else: do not merge, report it.
+5. Run `{{ct}} merge <number of defects you fixed>` once. The board checks the active reviewer, current gates, PR, privacy rules and checks (green, or billing-blocked with passing local gates) on the exact local commit before merging. Never merge directly or patch the task to done.
    If confirmation fails, inspect GitHub and the card before any retry. The board closes the card after GitHub confirms the merge and cleans up after the reviewer exits.
 
 ## Rules (lessons from earlier runs)
