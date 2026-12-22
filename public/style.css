@@ -476,7 +476,7 @@ table.perf-table { width: 100%; min-width: 900px; border-collapse: collapse; fon
 .cr-big small { margin-left: 8px; font-size: 10px; color: var(--cr-dim); text-transform: uppercase; letter-spacing: 0.08em; }
 @media (prefers-reduced-motion: reduce) { .cr-edges path.flow, .cr-node.run header i, .cr-worker header i, .cr-pips u.cur { animation: none; } }
 @media (max-width: 900px) {
-  .control { padding: 0 16px 16px; }
+  .control { padding: 10px 16px 16px; }
   .cr-stage { grid-template-columns: 1fr; gap: 14px; }
   .cr-running { margin-left: 0; }
   .cr-edges { display: none; }
@@ -636,16 +636,15 @@ label.inline input { width: 84px; }
 #scheduler-grid label.inline input { width: 72px; flex: none; text-align: right; }
 #scheduler-grid .btn { padding: 8px 12px; }
 
-#attention { margin: 10px 0 16px; }
-.attention-head { display: flex; align-items: center; justify-content: space-between; }
-#attention-title { font-size: 16px; }
-#attention-count { font: 650 12px var(--font-mono); color: var(--amber); margin-left: 5px; }
+.attention-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#attention-title { padding-bottom: 6px; }
+#attention-count { font: 650 12px var(--font-mono); color: var(--amber); }
 #attention-list:empty { display: none; }
-#attention-toggle { color: var(--lime); font: 600 12px var(--font-body); cursor: pointer; background: none; border: 0; padding: 6px; }
-#attention-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+#attention-toggle { flex: none; color: var(--lime); font: 600 12px var(--font-body); cursor: pointer; background: none; border: 0; padding: 4px 8px; }
+#attention-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 2px 5px 5px; }
 .attention-task {
-  display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; margin-top: 8px;
-  background: var(--cr-surface); border: 1px solid var(--cr-line); border-radius: 12px; padding: 12px 14px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center;
+  background: var(--cr-surface); border: 1px solid var(--cr-line); border-radius: 10px; padding: 8px 10px;
   color: var(--text-body); cursor: pointer; text-align: left; font: 400 12px/1.4 var(--font-body);
 }
 .attention-task:hover { background: var(--bg-hover); border-color: var(--border-accent); }
@@ -655,11 +654,9 @@ label.inline input { width: 84px; }
 .attention-task strong { font-size: 14px; color: var(--text-primary); }
 .attention-detail { color: var(--text-sub); }
 .attention-task [aria-hidden] { grid-area: 1 / 2 / 4; font-size: 18px; color: var(--text-hint); }
-#attention-info { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; color: var(--text-sub); font-size: 12.5px; overflow-wrap: anywhere; }
+#attention-info { display: flex; flex-direction: column; gap: 4px; padding: 2px 8px 6px; color: var(--text-sub); font-size: 12px; overflow-wrap: anywhere; }
 #attention-info span::before { content: ''; display: inline-block; width: 6px; height: 6px; background: var(--amber); border-radius: 50%; margin: 0 7px 2px 0; }
 @media (max-width: 900px) {
-  #attention-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .attention-task { grid-template-columns: minmax(0, 1fr) auto; padding: 9px 12px; gap: 2px 6px; }
   #agent-summary { grid-template-columns: 1fr; gap: 4px; }
   #agent-summary b { display: inline-block; width: 78px; }
 }
@@ -683,7 +680,7 @@ label.inline input { width: 84px; }
 #work-list span:last-child { text-align: right; }
 .cr-topo { position: relative; min-width: 0; }
 .cr-topo-title { position: absolute; top: 14px; left: 16px; z-index: 2; margin: 0; display: flex; align-items: center; gap: 10px; color: var(--lime); font: 700 11px var(--font-body); letter-spacing: 0.16em; text-transform: uppercase; pointer-events: none; }
-@media (max-width: 640px) { .cr-graph-wrap { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .cr-graph-wrap { grid-template-columns: minmax(0, 1fr); } .cr-side { display: contents; } #attention { order: -1; } }
 .cr-timers { position: absolute; top: 14px; left: 16px; z-index: 2; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: max-content; align-items: center; gap: 16px; pointer-events: auto; }
 .cr-timer { display: flex; align-items: center; gap: 8px; }
 button.cr-timer { padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }

@@ -86,14 +86,6 @@
 
   <main id="view-control" class="control" hidden>
     <p id="health-warning" role="alert" hidden></p>
-    <section id="attention" aria-labelledby="attention-title">
-      <div class="attention-head">
-        <h2 id="attention-title">Needs attention <span id="attention-count"></span></h2>
-        <button id="attention-toggle" aria-controls="attention-list" aria-expanded="false" hidden>Show all</button>
-      </div>
-      <div id="attention-list"></div>
-      <div id="attention-info" hidden></div>
-    </section>
     <div class="cr-graph-wrap">
       <div class="cr-topo">
         <div class="cr-topo-card" id="cr-topo-card">
@@ -114,6 +106,14 @@
         </section>
       </div>
       <div class="cr-side">
+        <section class="cr-panel" id="attention" aria-labelledby="attention-title">
+          <div class="attention-head">
+            <h3 id="attention-title">Needs attention <span id="attention-count"></span></h3>
+            <button type="button" id="attention-toggle" aria-controls="attention-list" aria-expanded="false" hidden>Show all</button>
+          </div>
+          <div id="attention-list"></div>
+          <div id="attention-info" hidden></div>
+        </section>
         <section class="cr-panel" aria-labelledby="work-title">
           <h3 id="work-title">Work by stage</h3>
           <div id="work-sort" role="group" aria-label="Sort tasks">
