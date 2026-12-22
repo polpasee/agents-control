@@ -640,7 +640,7 @@ label.inline input { width: 84px; }
 #attention-title { padding-bottom: 6px; }
 #attention-count { font: 650 12px var(--font-mono); color: var(--amber); }
 #attention-list:empty { display: none; }
-#attention-toggle { flex: none; color: var(--lime); font: 600 12px var(--font-body); cursor: pointer; background: none; border: 0; padding: 4px 8px; }
+#attention-toggle { flex: none; color: var(--lime); font: 600 12px var(--font-body); cursor: pointer; background: none; border: 0; padding: 5px 8px; }
 #attention-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 2px 5px 5px; }
 .attention-task {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center;
