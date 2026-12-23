@@ -1,6 +1,6 @@
 import { createBgTracker } from './bgtasks.js';
 import { stateTimes, shortModel, advanceLate } from './journey.js';
-import { attentionTasks, controlModel, graphModel, quotaId, quotaWarnings, topologyTasks, workRows } from './control.js';
+import { attentionTasks, controlModel, graphModel, quotaId, quotaWarnings, topologyTasks } from './control.js';
 import { createTopology3D, centreShift } from './topology3d.js';
 import { SPACE, PHASE, phaseOf, progressOf, skyShadows } from './topology-theme.js';
 import { optionsHtml, keepStoredOption } from './select-options.js';
@@ -791,38 +791,14 @@ attentionToggle.addEventListener('click', () => {
   attentionToggle.setAttribute('aria-expanded', String(attentionToggle.getAttribute('aria-expanded') !== 'true'));
   renderAttention();
 });
-const workList = $('#work-list');
-for (const list of [attentionList, workList]) list.addEventListener('click', e => {
+attentionList.addEventListener('click', e => {
   const id = e.target.closest('[data-task]')?.dataset.task;
   const task = tasks.find(t => t.id === id);
   if (task) openDialog(task);
 });
 
-function renderWork() {
-  const sort = $('#work-sort [aria-pressed=true]').dataset.sort;
-  const rows = workRows(tasks, runsByTask, Date.now(), sort);
-  const focused = workList.contains(document.activeElement) && document.activeElement.dataset.task;
-  workList.innerHTML = rows.map(({ task, elapsed, run, cost }) => {
-    const state = activityLabel(task, run, meta.runnerEnabled);
-    return `<button type="button" data-task="${esc(task.id)}">
-      <strong>${esc(task.title)}</strong><b>${fmtDur(elapsed)}</b>
-      <span>${esc(COLUMNS[task.status][1])} · ${esc(state)}</span><span>${fmtCost(cost, task.metrics.costPartial)}</span>
-    </button>`;
-  }).join('') || '<p class="cr-empty">No tasks in progress or waiting for a slot.</p>';
-  $('#work-sort').hidden = rows.length < 2;
-  if (focused) workList.querySelector(`[data-task="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-}
-
-$('#work-sort').addEventListener('click', e => {
-  const chosen = e.target.closest('[data-sort]');
-  if (!chosen) return;
-  for (const button of $('#work-sort').children) button.setAttribute('aria-pressed', String(button === chosen));
-  renderWork();
-});
-
 function renderControl() {
   renderAttention();
-  renderWork();
   const m = controlModel(tasks, usageData, Date.now());
   // Top right in the graph's frame: 3D | 2D, and in 3D which tool calls to draw.
   const seg = (attr, value, label, on) => `<button type="button" data-${attr}="${value}" aria-pressed="${on}">${label}</button>`;

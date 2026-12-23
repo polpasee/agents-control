@@ -37,9 +37,9 @@ test('Log events panel has no border, fill, blur or shadow on desktop and phone'
   }
 });
 
-test('stat cards use 19px numbers on desktop and 14px numbers on phones', () => {
+test('stat cards use 15px numbers on desktop and 14px numbers on phones', () => {
   const css = read('style.css');
-  assert.match(rule(css, '.cr-stat b'), /700 19px/);
-  assert.match(rule(css, '.cr-stat'), /min-width:\s*62px/);
+  assert.match(rule(css, '.cr-stat b'), /700 15px/);
+  assert.match(rule(css, '.cr-stat'), /min-width:\s*50px/);
   assert.match(css, /\.cr-stat b \{ font-size: 14px/);
 });
