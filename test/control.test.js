@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attentionTasks, controlModel, quotaId, quotaWarnings, graphModel, GRAPH_MAX_TASKS, topologyTasks, workRows } from '../public/control.js';
+import { attentionTasks, controlModel, quotaId, quotaWarnings, graphModel, GRAPH_MAX_TASKS, topologyTasks } from '../public/control.js';
 
 const MIN = 60_000;
 const t0 = Date.parse('2026-10-30T03:00:00Z');
@@ -94,19 +94,6 @@ test('totals count tasks by state and add up tokens and cost', () => {
     task('d', 'done', [['implement', -9], ['done', -2]], { metrics: { groups: [], tokens: { total: 500 }, cost: null } }),
   ];
   assert.deepEqual(controlModel(tasks, usage, t0).totals, { tasks: 3, todo: 1, queued: 0, inProgress: 1, done: 1, tokens: 1500, cost: 0.5 });
-});
-
-test('work rows separate current stage time from slot waits and sort known costs first', () => {
-  const queued = task('waiting', 'pr', [['pr', -9]], { queuedAt: iso(-9) });
-  const active = task('busy', 'verify', [['verify', -45]]);
-  active.statusHistory[0].queuedUntil = iso(-3);
-  active.metrics.cost = 2;
-  const cards = [active, queued, task('finished', 'done', [['done', -1]])];
-  const runs = new Map([[active.id, { status: 'paused' }]]);
-  const rows = workRows(cards, runs, t0, 'time');
-  assert.deepEqual(rows.map(r => r.elapsed), [9 * MIN, 3 * MIN]);
-  assert.equal(rows[1].run.status, 'paused');
-  assert.equal(workRows(cards, runs, t0, 'cost')[0].task.id, active.id);
 });
 
 test('a queued card holds no slot, so its role model is not a worker', () => {

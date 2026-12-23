@@ -22,8 +22,7 @@ test('Needs attention sits at the top of .cr-side as a .cr-panel and stays above
   assert.match(side, /<section class="cr-panel" id="attention" aria-labelledby="attention-title">/);
   assert.match(side, /<h3 id="attention-title">Needs attention <span id="attention-count"><\/span><\/h3>/);
   assert.match(side, /id="attention-toggle" aria-controls="attention-list" aria-expanded="false" hidden/);
-  assert.ok(side.indexOf('id="attention"') < side.indexOf('id="work-title"'), '#attention above Work by stage');
-  assert.ok(side.indexOf('id="work-title"') < side.indexOf('id="cr-checkup"'), 'Work by stage above Check-up');
+  assert.ok(side.indexOf('id="attention"') < side.indexOf('id="cr-checkup"'), '#attention above Check-up');
 
   const topo = html.slice(html.indexOf('id="cr-topo-card"'), sideStart);
   assert.ok(topo.includes('id="control-summary"'), '#control-summary stays inside Topology card');

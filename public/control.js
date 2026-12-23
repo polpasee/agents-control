@@ -105,16 +105,6 @@ export function controlModel(tasks, usage, now) {
   };
 }
 
-// Time in this visit to the stage, excluding any wait before the slot opened.
-export function workRows(tasks, latest, now, sort) {
-  return tasks.filter(t => WORK_STATES.includes(t.status)).map(task => {
-    const entry = task.statusHistory.at(-1);
-    const since = task.queuedAt || entry.queuedUntil || entry.at;
-    const run = latest.get(task.id);
-    return { task, elapsed: Math.max(0, now - Date.parse(since)), run, cost: task.metrics.cost };
-  }).sort((a, b) => (sort === 'cost' && (b.cost ?? -1) - (a.cost ?? -1)) || b.elapsed - a.elapsed);
-}
-
 // ---------- The graph: the board in the centre, its cards around it, each card's agents around the card ----------
 const GRAPH_STATES = ['todo', 'explore', 'plan', 'implement', 'verify', 'pr'];
 export const GRAPH_MAX_TASKS = 12;
