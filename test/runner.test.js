@@ -771,6 +771,7 @@ test('a run whose process vanished while the server was down is finished on the 
   writeFileSync(logPath, '');
   store.saveRun({ id: 'orphan-run', taskId: task.id, agentId, pid: dead.pid, status: 'running', startedAt: new Date().toISOString(), logPath });
   createRunner(store, { claudeBin: 'unused', runsDir: join(dir, 'runs'), intervalMs: 0 });
+  store.setEntryGate(() => true); // a board has one Runner: this second one's machine and quota must not hold later tests' cards
   const run = (await call('GET', '/runs/orphan-run')).body;
   assert.equal(run.status, 'failed');
   assert.equal(run.error, 'agent ended without handing the card to verification (ct verify)');
@@ -973,6 +974,7 @@ test('quota stop: an agent whose family reaches quotaStopPercent is stopped with
   let percent = { claude: 50, codex: 99 };
   const usage = { get: () => ({ cards: Object.entries(percent).map(([id, p]) => ({ id, fiveHour: { percent: p }, sevenDay: { percent: 0 } })) }) };
   const guarded = createRunner(store, { claudeBin: join(dir, 'fake-claude.mjs'), runsDir: join(dir, 'runs-quota'), killGraceMs: 200, intervalMs: 0, usage, boardUrl: () => `http://localhost:${port}` });
+  store.setEntryGate(() => true); // a board has one Runner: this second one's machine and quota must not hold later tests' cards
   const task = await card('sleep quota', { codingModel: 'claude-sonnet-5-5' });
   const run = guarded.run(task.id);
   const worktree = join(repo, '.claude', 'worktrees', `tp-${task.id.slice(0, 8)}`);
@@ -996,6 +998,7 @@ test('quota stop: Critical cards are never stopped by quotaGuard while non-Criti
   let percent = { claude: 96 };
   const usage = { get: () => ({ cards: [{ id: 'claude', fiveHour: { percent: percent.claude }, sevenDay: { percent: 0 } }] }) };
   const guarded = createRunner(store, { claudeBin: join(dir, 'fake-claude.mjs'), runsDir: join(dir, 'runs-quota-critical'), killGraceMs: 200, intervalMs: 0, usage, boardUrl: () => `http://localhost:${port}` });
+  store.setEntryGate(() => true); // a board has one Runner: this second one's machine and quota must not hold later tests' cards
   const crit = await card('sleep critical quota', { priority: 'critical', codingModel: 'claude-sonnet-5-5' });
   const norm = await card('sleep normal quota', { priority: 'normal', codingModel: 'claude-sonnet-5-5' });
   const critRun = guarded.run(crit.id);

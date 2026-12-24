@@ -1048,3 +1048,173 @@ test('manual Drain skips an unavailable review without blocking independent codi
   assert.deepEqual(preview.plan.map(p => p.id), [card.id]);
   assert.ok(preview.skipped.some(p => p.id === pr.id && p.reason === 'PR-UNAVAILABLE'));
 });
+
+// ---------- entering a step's slot takes the claim conditions too ----------
+
+const VERIFY = 'claude-opus-5-6';
+// A card of the board's own Coder (`ct:<id8>`) that is one advance away from verify.
+function cardInImplement(store, title, extra = {}) {
+  const t = store.create({ title, repository: 'org/app', codingModel: 'claude-sonnet-5-6', verificationModel: VERIFY, ...extra });
+  const agentId = `ct:${t.id.slice(0, 8)}`;
+  store.claimById(t.id, { agentId });
+  store.advance(t.id, { agentId });
+  store.advance(t.id, { agentId });
+  return { id: t.id, agentId, advance: () => store.advance(t.id, { agentId }), queued: () => Boolean(store.get(t.id).queuedAt) };
+}
+const hostProbes = (host) => ({ load: () => host.load, freeDiskGb: () => host.disk, heavyLockAlert: () => null });
+
+test('a free slot is not enough: a card entering a step queues while the load is too high, and Drain or Check-up lets it in later', async () => {
+  const host = { load: 1, disk: 500 };
+  const { store, runner } = await board({ probes: hostProbes(host) });
+  const [a, b] = [cardInImplement(store, 'a'), cardInImplement(store, 'b')];
+  host.load = 99;
+  assert.equal(a.advance().status, 'verify');
+  b.advance();
+  assert.deepEqual([a.queued(), b.queued()], [true, true], 'verify has no limit, yet both wait');
+  runner.drain();
+  assert.deepEqual([a.queued(), b.queued()], [true, true]);
+
+  host.load = 1;
+  store.updateSettings({ limits: { verify: 1 } });
+  assert.deepEqual([a.queued(), b.queued()], [false, true], 'conditions pass: the longest queued takes the only slot');
+
+  host.disk = 1;
+  store.updateSettings({ limits: { verify: 2 } });
+  assert.equal(b.queued(), true, 'DISK-LOW holds it with a slot free');
+  host.disk = 500;
+  runner.tick();
+  assert.equal(b.queued(), false, 'Check-up retries the queue, no board event needed');
+});
+
+test('Drain retries the queue once the conditions pass', async () => {
+  const host = { load: 99, disk: 500 };
+  const { store, runner } = await board({ probes: hostProbes(host) });
+  const a = cardInImplement(store, 'a');
+  a.advance();
+  assert.equal(a.queued(), true);
+  host.load = 1;
+  runner.drain();
+  assert.equal(a.queued(), false);
+});
+
+test('a waiting card goes before one that advances into the slot after the conditions clear', async () => {
+  const host = { load: 99, disk: 500 };
+  const { store } = await board({ probes: hostProbes(host) });
+  store.updateSettings({ limits: { verify: 1 } });
+  const [a, b] = [cardInImplement(store, 'a'), cardInImplement(store, 'b')];
+  a.advance();
+  host.load = 1;
+  b.advance();
+  assert.deepEqual([a.queued(), b.queued()], [false, true]);
+});
+
+test('the quota of the step\'s own model decides, and a Critical card passes it', async () => {
+  const cards = freshCards();
+  cards.find((c) => c.id === 'codex').fiveHour.percent = 99;
+  const { store } = await board({ usage: { get: () => ({ cards }) } });
+  const claude = cardInImplement(store, 'claude verifier', { codingModel: 'gpt-6.3-astra' });
+  const codex = cardInImplement(store, 'codex verifier', { verificationModel: 'gpt-6.3-astra' });
+  const critical = cardInImplement(store, 'critical', { verificationModel: 'gpt-6.3-astra', priority: 'critical' });
+  for (const c of [claude, codex, critical]) c.advance();
+  assert.deepEqual([claude.queued(), codex.queued(), critical.queued()], [false, true, false]);
+});
+
+test('a stale quota that holds only a queued card still asks for a Token Checkup', async () => {
+  const usage = stubUsage();
+  usage.get = () => ({ cards: freshCards().map((c) => ({ ...c, readAt: '2026-01-01T00:00:00.000Z' })) });
+  const { store, runner } = await board({ usage });
+  const a = cardInImplement(store, 'a');
+  a.advance();
+  assert.equal(a.queued(), true);
+  runner.drain();
+  assert.equal(usage.refreshes, 1);
+});
+
+test('a full or held queue never blocks the queue itself', async () => {
+  const host = { load: 99, disk: 500 };
+  const { store, runner } = await board({ probes: hostProbes(host) });
+  const cards = ['a', 'b', 'c'].map((t) => cardInImplement(store, t));
+  store.updateSettings({ queueLimit: 1 });
+  store.setConfig('claim', { queueHold: 0 });
+  for (const c of cards) c.advance();
+  assert.ok(cards.every((c) => c.queued()));
+  host.load = 1;
+  runner.drain();
+  assert.ok(cards.every((c) => !c.queued()));
+});
+
+test('a family cap holds when several queued cards are let in together, and then holds the next card in the queue', async () => {
+  const host = { load: 99, disk: 500 };
+  const { store, runner, stopAll } = await board({ probes: hostProbes(host) });
+  store.setConfig('claim', { familyCaps: { claude: 1 } });
+  const [a, b, c] = ['a', 'b', 'c'].map((t) => cardInImplement(store, t));
+  const handOver = (x) => {
+    store.saveRun({ id: `run-${x.id}`, taskId: x.id, kind: 'coder', status: 'exited', family: 'claude', round: 1, startedAt: new Date().toISOString() });
+    x.advance();
+  };
+  handOver(a);
+  handOver(b);
+  host.load = 1;
+  const out = runner.drain();
+  assert.deepEqual([a.queued(), b.queued()], [false, false]);
+  assert.deepEqual(out.verifies, [a.id]);
+  assert.equal(out.skipped.find((s) => s.id === b.id)?.reason, 'FAMILY-CAP');
+  handOver(c);
+  assert.equal(c.queued(), true, 'a Verifier of the family is running');
+  stopAll();
+});
+
+test('cards that hold a slot with no agent running do not count as agents', async () => {
+  const { store } = await board();
+  store.setConfig('claim', { maxParallel: 1 });
+  const cards = ['a', 'b'].map((t) => cardInImplement(store, t));
+  for (const x of cards) {
+    store.saveRun({ id: `run-${x.id}`, taskId: x.id, kind: 'coder', status: 'exited', family: 'claude', round: 1, startedAt: new Date().toISOString() });
+    x.advance();
+  }
+  assert.deepEqual(cards.map((x) => x.queued()), [false, false]);
+});
+
+test('rework back to implement waits in the queue under the same conditions', async () => {
+  const host = { load: 1, disk: 500 };
+  const { store, runner } = await board({ probes: hostProbes(host) });
+  const a = cardInImplement(store, 'a');
+  a.advance();
+  host.load = 99;
+  store.rework(a.id, { agentId: a.agentId });
+  assert.deepEqual([store.get(a.id).status, a.queued()], ['implement', true]);
+  host.load = 1;
+  runner.drain();
+  assert.equal(a.queued(), false);
+});
+
+test('an answered HOLD resumes queued while the conditions do not pass', async () => {
+  const host = { load: 1, disk: 500 };
+  const { store, runner } = await board({ probes: hostProbes(host) });
+  const a = cardInImplement(store, 'a');
+  a.advance();
+  store.needsInput(a.id, { agentId: a.agentId, question: 'which one?' });
+  store.update(a.id, { description: 'the first' });
+  host.load = 99;
+  store.resumeHeld(a.id, { agentId: a.agentId });
+  assert.deepEqual([store.get(a.id).status, a.queued()], ['verify', true]);
+  host.load = 1;
+  runner.tick();
+  assert.equal(a.queued(), false);
+});
+
+test('pr reads the quota of the model that reviews: a non-Claude prModel is reviewed by Opus', async () => {
+  const cards = freshCards();
+  const { store } = await board({ usage: { get: () => ({ cards }) } });
+  const inPr = (title, over) => {
+    for (const c of cards) c.fiveHour.percent = c.id === over ? 99 : 0;
+    const x = cardInImplement(store, title, { prModel: 'gpt-6.3-astra' });
+    store.update(x.id, { prFiles: [`${title}.js`] });
+    x.advance();
+    x.advance();
+    assert.equal(store.get(x.id).status, 'pr');
+    return x.queued();
+  };
+  assert.equal(inPr('codex-over', 'codex'), false);
+  assert.equal(inPr('claude-over', 'claude'), true);
+});

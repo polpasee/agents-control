@@ -159,7 +159,7 @@ function cardHtml(t, i, merged) {
       <div class="card-top">
         <span class="card-lead"><span class="pill ${esc(t.priority)}">${esc(t.priority)}</span>${reworkBadgeHtml(t)}${onHold(t) ? '<span class="pill hold" title="A description line starts with HOLD: automatic claiming skips this card">HOLD</span>' : ''}${t.needsInput ? `<span class="pill need-input" title="${esc(t.needsInput.question)}">NEED INPUT</span>` : ''}${t.status === 'done' && t.lastError?.startsWith('cleanup ') ? `<span class="pill need-input" title="${esc(t.lastError)}">CLEANUP FAILED</span>` : ''}${(runnerState?.runner?.alerts ?? []).filter((a) => a.taskId === t.id).map((a) => `<span class="pill alert" title="${esc(a.message)}">${esc(a.kind)}</span>`).join('')}</span>
         ${merged ? `<span class="pill state-badge" data-state="${esc(t.status)}">${esc(COLUMNS[t.status][1])}</span>` : ''}
-        ${t.queuedAt ? `<span class="pill queue" title="Waiting for a free ${esc(COLUMNS[t.status][1])} slot since ${esc(t.queuedAt)}; #1 is promoted next (critical, then docs-only PRs, then the longest waiting; in pr a PR sharing a file with one in review is passed over)">${esc(queue)}</span>`
+        ${t.queuedAt ? `<span class="pill queue" title="Waiting for a free ${esc(COLUMNS[t.status][1])} slot and the claim conditions (load, disk, quota, model cap) since ${esc(t.queuedAt)}; #1 is promoted next (critical, then docs-only PRs, then the longest waiting; in pr a PR sharing a file with one in review is passed over)">${esc(queue)}</span>`
           : queue ? `<span class="pill ${live?.status === 'running' ? 'running' : 'activity'}">${esc(queue)}</span>` : ''}
       </div>
       ${cardTitleHtml(t, esc)}

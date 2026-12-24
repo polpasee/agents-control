@@ -113,6 +113,45 @@ export function spendClaim(store) {
 // The cards that hold a coding slot (explore, plan, implement; a queued card holds none): what the board's coding limit counts.
 export const CODING_STATES = ['explore', 'plan', 'implement'];
 
+// The two groups of conditions a claim and every later step share (evaluateClaim, evaluateStep).
+// The machine: LOAD-HIGH, DISK-LOW.
+function hostBlockers(c, load, freeDiskGb) {
+  const blockers = [];
+  if (c.maxLoad != null && load > c.maxLoad) blockers.push({ reason: 'LOAD-HIGH', value: Math.round(load * 10) / 10, limit: c.maxLoad });
+  if (c.minFreeDiskGb != null && freeDiskGb < c.minFreeDiskGb) blockers.push({ reason: 'DISK-LOW', value: Math.round(freeDiskGb * 10) / 10, limit: c.minFreeDiskGb });
+  return blockers;
+}
+// The model family (group) the agent would run on: its key, quota and cap. last = the card's run whose quota stop may outdate the reading.
+function familyReason({ group, critical, last, conditions: c, activeRuns, usage, authKeyMissing, now }) {
+  const running = activeRuns.filter((r) => r.family === group).length;
+  const card = usage?.cards?.find((u) => u.id === group);
+  const quotaOn = c.quotaMaxPercent != null || c.quotaDrainPercent != null;
+  const state = readBeforeStop(card, last) && quotaState(card, now) === 'ok' ? 'stale' : quotaState(card, now);
+  if (authKeyMissing(group)) return { reason: 'AUTHMODE-NOENV', family: group, env: authKeyMissing(group) };
+  if (quotaOn && !critical && (state === 'unknown' || state === 'stale')) {
+    // listed: false = the family has no Token Checkup card (switched off in Settings → Models): no refresh can read it.
+    return { reason: state === 'stale' ? 'QUOTA-STALE' : 'QUOTA-UNKNOWN', family: group, ...(state === 'stale' && { readAt: card.readAt }),
+      ...(!card && { listed: false, message: 'no Token Checkup for this family: switch it on in Settings → Models' }) };
+  }
+  if (c.quotaMaxPercent != null && !critical && state !== 'api-key' && usedPercent(card) >= c.quotaMaxPercent) return { reason: 'QUOTA', family: group, value: usedPercent(card), limit: c.quotaMaxPercent };
+  if (c.quotaDrainPercent != null && !critical && state !== 'api-key' && usedPercent(card) > c.quotaDrainPercent) return { reason: 'QUOTA-DRAIN', family: group, value: usedPercent(card), limit: c.quotaDrainPercent };
+  if (c.familyCaps?.[group] != null && running >= c.familyCaps[group]) return { reason: 'FAMILY-CAP', family: group, value: running, limit: c.familyCaps[group] };
+  return null;
+}
+
+// Why a card in flight may not take a free slot of its next step now, or null. The conditions of a claim that are about running
+// an agent. Left out: those that pick or budget new work (NO-NEW-CLAIMS, CLAIM-BUDGET, MAIN-RED, priority, repositories), the slot
+// limit (the store checks it), and QUEUE-HOLD / QUEUE-FULL: a full queue would then keep itself from emptying.
+// kind and family are the step's own agent's. MAX-PARALLEL counts Coders apart from Verifiers and reviewers, as Drain does.
+export function evaluateStep({ task, kind, family, conditions: c, activeRuns, load, freeDiskGb, ...rest }) {
+  const [host] = hostBlockers(c, load, freeDiskGb);
+  if (host) return host;
+  const isCoder = (k) => (k ?? 'coder') === 'coder';
+  const agents = activeRuns.filter((r) => isCoder(r.kind) === isCoder(kind)).length;
+  if (agents >= c.maxParallel) return { reason: 'MAX-PARALLEL', value: agents, limit: c.maxParallel };
+  return familyReason({ group: family, critical: task.priority === 'critical', conditions: c, activeRuns, ...rest });
+}
+
 // Which todo card Drain may start now, and why the others may not. Pure: every input is passed in.
 // blockers stop every claim (MAX-PARALLEL, CODING-FULL, QUEUE-HOLD, QUEUE-FULL, LOAD-HIGH, DISK-LOW, and for Drain NO-NEW-CLAIMS and CLAIM-BUDGET);
 // skipped lists each todo card passed over and why.
@@ -144,22 +183,16 @@ export function evaluateClaim({ tasks, repositories, conditions: c, activeRuns, 
   // The board's queue limit (Settings → queueLimit): store.book() refuses a claim once this many cards are queued in all states.
   const queuedAll = tasks.filter((t) => t.queuedAt && !t.deletedAt).length;
   if (queueLimit && queuedAll >= queueLimit) blockers.push({ reason: 'QUEUE-FULL', value: queuedAll, limit: queueLimit });
-  if (c.maxLoad != null && load > c.maxLoad) blockers.push({ reason: 'LOAD-HIGH', value: Math.round(load * 10) / 10, limit: c.maxLoad });
-  if (c.minFreeDiskGb != null && freeDiskGb < c.minFreeDiskGb) blockers.push({ reason: 'DISK-LOW', value: Math.round(freeDiskGb * 10) / 10, limit: c.minFreeDiskGb });
+  blockers.push(...hostBlockers(c, load, freeDiskGb));
 
   const todo = tasks.filter((t) => t.status === 'todo' && !t.deletedAt).sort((a, b) =>
     (c.order === 'priority' ? PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority) : 0) || a.createdAt.localeCompare(b.createdAt));
   const skipped = [];
   const minPriorityRank = PRIORITIES.indexOf(c.minPriority);
-  const quotaOn = c.quotaMaxPercent != null || c.quotaDrainPercent != null;
   let candidate = null;
   for (const t of todo) {
     const group = familyOf(t.codingModel);
-    const running = activeRuns.filter((r) => r.family === group).length;
-    const card = usage?.cards?.find((u) => u.id === group);
-    const critical = t.priority === 'critical';
     const last = lastRunOf(t.id);
-    const state = readBeforeStop(card, last) && quotaState(card, now) === 'ok' ? 'stale' : quotaState(card, now);
     let reason = null;
     if (t.needsInput || onHold(t)) reason = { reason: 'HOLD' };
     else if (activeRuns.some((r) => r.taskId === t.id)) reason = { reason: 'AGENT-ACTIVE' };
@@ -169,14 +202,7 @@ export function evaluateClaim({ tasks, repositories, conditions: c, activeRuns, 
     else if (c.repositories && !c.repositories.includes(t.repository)) reason = { reason: 'REPO-NOT-ALLOWED', repository: t.repository };
     else if (minPriorityRank >= 0 && PRIORITIES.indexOf(t.priority) > minPriorityRank) reason = { reason: 'BELOW-MIN-PRIORITY', value: t.priority, limit: c.minPriority };
     else if (!supported.includes(group)) reason = { reason: 'UNSUPPORTED-MODEL', family: group };
-    else if (authKeyMissing(group)) reason = { reason: 'AUTHMODE-NOENV', family: group, env: authKeyMissing(group) };
-    else if (quotaOn && !critical && (state === 'unknown' || state === 'stale')) {
-      // listed: false = the family has no Token Checkup card (switched off in Settings → Models): no refresh can read it.
-      reason = { reason: state === 'stale' ? 'QUOTA-STALE' : 'QUOTA-UNKNOWN', family: group, ...(state === 'stale' && { readAt: card.readAt }),
-        ...(!card && { listed: false, message: 'no Token Checkup for this family: switch it on in Settings → Models' }) };
-    } else if (c.quotaMaxPercent != null && !critical && state !== 'api-key' && usedPercent(card) >= c.quotaMaxPercent) reason = { reason: 'QUOTA', family: group, value: usedPercent(card), limit: c.quotaMaxPercent };
-    else if (c.quotaDrainPercent != null && !critical && state !== 'api-key' && usedPercent(card) > c.quotaDrainPercent) reason = { reason: 'QUOTA-DRAIN', family: group, value: usedPercent(card), limit: c.quotaDrainPercent };
-    else if (c.familyCaps?.[group] != null && running >= c.familyCaps[group]) reason = { reason: 'FAMILY-CAP', family: group, value: running, limit: c.familyCaps[group] };
+    else reason = familyReason({ group, critical: t.priority === 'critical', last, conditions: c, activeRuns, usage, authKeyMissing, now });
     if (reason) skipped.push({ id: t.id, title: t.title, ...reason });
     else if (!candidate) candidate = t;
   }
