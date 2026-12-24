@@ -689,7 +689,12 @@ export function createRunner(store, {
   };
 
   // Light merges on main that no full run has tested yet, per repository (settings table, so a restart keeps them).
-  const lightState = (task) => ({ unverified: store.getConfig('lightMerges')?.[task.repository] ?? 0, mainRed: task.repository in mainRedMap() });
+  // A light merge GitHub has not confirmed yet counts too: it may be on main.
+  const lightState = (task) => ({
+    unverified: (store.getConfig('lightMerges')?.[task.repository] ?? 0)
+      + store.list().filter((t) => t.id !== task.id && t.repository === task.repository && latestRun(t.id, 'reviewer')?.pendingMerge?.tier === 'light').length,
+    mainRed: task.repository in mainRedMap(),
+  });
   const noteTier = (repository, tier) => {
     if (!tier) return;
     const all = store.getConfig('lightMerges') ?? {};
@@ -753,11 +758,16 @@ export function createRunner(store, {
         JSON.stringify(store.getSettings().repositories[task.repository]) === JSON.stringify(profile);
     };
     if (!stillCurrent()) return false;
+    // With a light gate, one merge at a time per repository: two at once could both read the count below its limit.
+    if (profile.gates?.light && [...merging].some((other) => store.get(other)?.repository === task.repository)) return false;
     merging.add(id);
     try {
-      const beforeMerge = (tier) => patchRun(run.id, { pendingMerge: {
-        repository: task.repository, pullRequestNumber: task.pullRequestNumber, head, reviewerDefects, tier,
-      } });
+      const beforeMerge = (tier) => {
+        if (tier === 'light' && lightState(task).mainRed) throw new Error('Missing current gates: full (light is not enough: main is red)');
+        patchRun(run.id, { pendingMerge: {
+          repository: task.repository, pullRequestNumber: task.pullRequestNumber, head, reviewerDefects, tier,
+        } });
+      };
       const tier = await probes.mergeReviewed({ task, profile, head, stillCurrent, beforeMerge, ...lightState(task) });
       return store.transaction(() => {
         if (!stillCurrent()) return false;

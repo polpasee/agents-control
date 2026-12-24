@@ -1077,6 +1077,46 @@ test('light merges are counted per repository until a full run covers them, also
   assert.equal((await call('GET', `/tasks/${todo.id}/light-gate`)).status, 409);
 });
 
+test('with a light gate one repository merges one PR at a time, an unconfirmed light merge counts, and a red main stops it', async t => {
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const seen = [];
+  let step = 'hold';
+  const head = 'a'.repeat(40);
+  const { store, runner, call, stopAll } = await board({ probes: {
+    mergeReviewed: async ({ beforeMerge, unverified }) => {
+      seen.push(unverified);
+      if (step === 'hold') { started.resolve(); await finish.promise; }
+      beforeMerge('light');
+      if (step === 'hold') throw new Error('Confirmation unavailable');
+      return 'light';
+    },
+  } });
+  t.after(stopAll);
+  const { path } = store.getSettings().repositories['org/app'];
+  store.updateSettings({ repositories: { 'org/app': { path, gates: { light: 'true' } } } });
+  const card = (pullRequestNumber) => {
+    const task = store.create({ title: `Demo ${pullRequestNumber}`, repository: 'org/app', status: 'pr', pullRequestNumber, prFiles: [`${pullRequestNumber}.ts`] });
+    const run = runner.review(task.id);
+    return () => call('POST', `/tasks/${task.id}/merge`, { agentId: run.agentId, head, reviewerDefects: 0 });
+  };
+  const [one, two] = [card(7), card(8)];
+  const first = one();
+  await started.promise;
+  assert.equal((await two()).status, 409, 'another merge of this repository is running');
+  finish.resolve();
+  assert.equal((await first).status, 409);
+  step = 'go';
+  runner.reportMainRed({ agentId: 'a1', repository: 'org/app', test: 'demo test', alone: true });
+  const red = await two();
+  assert.equal(red.status, 409);
+  assert.match(red.body.error, /main is red/);
+  runner.clearMainRed('org/app');
+  assert.equal((await two()).status, 200);
+  assert.deepEqual(seen, [0, 1, 1], 'the unconfirmed light merge of PR 7 counts');
+  assert.deepEqual(store.getConfig('lightMerges'), { 'org/app': 1 });
+});
+
 test('manual Drain skips an unavailable review without blocking independent coding', async t => {
   const { store, runner, stopAll } = await board({ probes: { prHead: () => null, load: () => 1, freeDiskGb: () => 500 } });
   t.after(stopAll);
