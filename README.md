@@ -191,7 +191,7 @@ derived `metrics` object (see below).
 | `PATCH` | `/api/tasks/:id/steps/:index` | step fields to change (e.g. `endedAt`, tokens, `score`) |
 | `POST` | `/api/tasks/claim` | `{ agentId, leaseSeconds? }`: books the next todo (see below) |
 | `POST` | `/api/tasks/:id/claim` | `{ agentId, leaseSeconds? }`: books that one todo (`409` if it is not todo, needs input, or `coding` is full) |
-| `POST` | `/api/tasks/:id/advance` | `{ agentId, to? }`: the claim's holder asks for the next working state; the board moves it, queued when that state is full (`409` if not the holder or no next state). `to` (a state or a list) is where the caller expects the card to go: a card already in `to` answers `200` and does not move, any other target is `409` with nothing moved. `to` is only checked while a Runner is on. With the Runner, a move into `pr` by the Runner's own card agent (`ct:<id8>`) is also `409` unless the card's newest run is a Verifier run that scored PASS (any other holder, and a card with no run at all are not checked) |
+| `POST` | `/api/tasks/:id/advance` | `{ agentId, to? }`: the claim's holder asks for the next working state; the board moves it, queued when that state is full or its claim conditions do not pass (`409` if not the holder or no next state). `to` (a state or a list) is where the caller expects the card to go: a card already in `to` answers `200` and does not move, any other target is `409` with nothing moved. `to` is only checked while a Runner is on. With the Runner, a move into `pr` by the Runner's own card agent (`ct:<id8>`) is also `409` unless the card's newest run is a Verifier run that scored PASS (any other holder, and a card with no run at all are not checked) |
 | `POST` | `/api/tasks/:id/heartbeat` | `{ agentId, leaseSeconds? }`: extends the claim's lease; may also carry `usedTokens` and `workflowSteps` (replaces the list) |
 | `POST` | `/api/tasks/:id/gates` | `{ agentId, name, head, exit, dirty?, command?, where? }`: the claim holder or a running agent of the card (the PR Review Agent) records a gate it ran (`ct gate`); `task.gates[name]` = `{ head, exit, dirty, command, where, at }`, the latest per gate, tied to its commit (`400` bad name/SHA, `409` neither the claim holder nor a running agent of the card) |
 | `POST` | `/api/tasks/:id/needs-input` | `{ agentId, question }`: hands a claimed card (`explore`–`verify`, or `pr` for its running reviewer) back to `todo` on `HOLD`, sets `needsInput` and frees its slot (`409` if not the holder / running reviewer or wrong state) |
@@ -270,6 +270,16 @@ Todo and Completed take no limit.
 and is left out of the counts (a column header adds `+N queued`). When a slot frees up (an active card in that state
 moves on, is moved to another state, is deleted, its lease runs out, or the limit is raised) the queued card that has
 waited longest takes it, a critical one first, and its `queuedAt` goes back to null. A `PATCH`, a `POST` and a claim still answer `409`.
+
+**A free slot also needs the claim conditions.** With the Runner on, a card in flight takes a free slot of its next step (`advance`,
+rework, a resumed HOLD, or leaving the queue) only when the conditions a claim uses for running an agent pass too: `LOAD-HIGH`,
+`DISK-LOW`, `MAX-PARALLEL` (Coders counted apart from Verifiers and reviewers), `AUTHMODE-NOENV`, `QUOTA-UNKNOWN`, `QUOTA-STALE`, `QUOTA`,
+`QUOTA-DRAIN` and `FAMILY-CAP`, read for the model that step runs. A Critical card passes the quota ones, as in a claim. Otherwise the card
+waits queued and a later card that passes goes first. Drain and Check-up ask again on every run, as does any event that frees a slot.
+Not applied: `QUEUE-HOLD` and `QUEUE-FULL` (a full queue could never empty), `NO-NEW-CLAIMS`, `CLAIM-BUDGET` and `MAIN-RED` (new work only).
+Only running agents count, so Drain checks `FAMILY-CAP` again when it starts the agent of a card that holds a slot.
+A card already holding its slot keeps it, moves within the coding slot are not checked, and neither is a card the owner moves by hand.
+
 `GET /api/tasks` gives each queued card its `queuePosition` (1, 2, ... per slot, in promotion order; null when active), and
 the badge reads `Queue #1 · 12m` (position and time queued). A column lists its active cards first, then the queued ones in that
 order; pr's active card shows **Reviewing** while pr has a queue (only pr: elsewhere the state badge already says it), and an active verify card always shows **Verifying**.

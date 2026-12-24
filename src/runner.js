@@ -4,7 +4,7 @@ import { mkdirSync, openSync, closeSync, readSync, readFileSync, writeFileSync, 
 import { loadavg, setPriority } from 'node:os';
 import { join } from 'node:path';
 import { ValidationError, LimitError, LIMITED_STATES, PRIORITIES } from './store.js';
-import { readConditions, evaluateClaim, familyOf, usedPercent, quotaState, readBeforeStop, spendClaim, CODING_STATES } from './conditions.js';
+import { readConditions, evaluateClaim, evaluateStep, familyOf, usedPercent, quotaState, readBeforeStop, spendClaim, CODING_STATES } from './conditions.js';
 import { DEFAULT_VERIFY, modelId } from './metrics.js';
 import { coderForRound } from './coder-ladder.js';
 import { createNormalizer } from './agentlog.js';
@@ -988,9 +988,24 @@ export function createRunner(store, {
       }
     }
     if (runClean) result.diskClean = maybeCleanDisk(now);
+    store.promoteQueue();
     result.alerts = alerts(now);
     return result;
   };
+
+  // The claim conditions, asked again each time a card in flight would take a slot of its next step (store.setEntryGate).
+  // The agent is the one that step runs; only agents really running count, as in a claim.
+  const stepAgent = (task, status) => {
+    if (status === 'verify') return { kind: 'verifier', family: familyOf(task.verificationModel || DEFAULT_VERIFY[0]) };
+    if (status === 'pr') return { kind: 'reviewer', family: familyOf(reviewerPlan(task).model) };
+    const last = latestRun(task.id);
+    return { kind: 'coder', family: familyOf(coderForRound(task, (last?.round ?? 1) + (last?.verdict?.result === 'REWORK' ? 1 : 0)).model) };
+  };
+  const stepBlocked = (task, status) => evaluateStep({
+    task, ...stepAgent(task, status), conditions: readConditions(store), load: probes.load(), freeDiskGb: probes.freeDiskGb(),
+    activeRuns: activeRuns().filter((r) => r.taskId !== task.id), usage: usage.get(), last: latestRun(task.id), authKeyMissing, now: Date.now(),
+  });
+  store.setEntryGate((task, status) => !stepBlocked(task, status));
   tick(Date.now(), { cleanDisk: false }); // runs that were left behind by a previous server
 
   // What Drain would start now and why not the others; no side effects (POST /api/claim/dry-run). drain: false = the card
@@ -1016,7 +1031,8 @@ export function createRunner(store, {
       const last = t.status !== 'todo' && t.status !== 'done' && !activeRunOf(t.id) && latestRun(t.id);
       return last && readBeforeStop(cards.find((u) => u.id === last.family), last);
     });
-    const wanted = waiting || evaluate(tasks, { retry }).skipped.some((s) => (s.reason === 'QUOTA-UNKNOWN' || s.reason === 'QUOTA-STALE') && s.listed !== false);
+    const unread = (s) => (s?.reason === 'QUOTA-UNKNOWN' || s?.reason === 'QUOTA-STALE') && s.listed !== false;
+    const wanted = waiting || evaluate(tasks, { retry }).skipped.some(unread) || tasks.some((t) => t.queuedAt && unread(stepBlocked(t, t.status)));
     if (!wanted) {
       quotaBackoff = 30_000;
       return null;
@@ -1089,6 +1105,9 @@ export function createRunner(store, {
         const item = approved?.find(p => p.id === t.id && p.action === action);
         if (approved && !item) continue;
         if (!roomFor(fn)) return;
+        // Several cards can take a slot before the first of their agents starts: the family cap holds at the start too.
+        const blocked = stepBlocked(t, t.status);
+        if (blocked?.reason === 'FAMILY-CAP') { result.skipped.push({ id: t.id, title: t.title, ...blocked }); continue; }
         try {
           if (fn(t.id, item?.target)) ids.push(t.id);
           else if (approved) result.skipped.push({ id: t.id, reason: 'NO-LONGER-READY' });
@@ -1097,6 +1116,7 @@ export function createRunner(store, {
         }
       }
     };
+    store.promoteQueue();
     const tasks = store.list();
     refreshIfStale(tasks);
     for (const [action, list] of dueGroups(tasks)) {

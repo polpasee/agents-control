@@ -261,6 +261,13 @@ export function openStore(path) {
   const fits = (task, status) => hasRoom(status) && (status !== 'pr'
     || all().every((o) => o.id === task.id || o.status !== 'pr' || o.deletedAt || o.queuedAt || !overlaps(task, o)));
 
+  // The Runner's claim conditions for a step (setEntryGate): a card in flight takes a free slot only when they pass too.
+  // Without a Runner there are none. An owner's own move (update, restore) is not gated.
+  let entryGate = () => true;
+  const mayEnter = (task, status) => fits(task, status) && entryGate(task, status);
+  // For a card that asks to enter now: the cards already waiting go first, so it cannot jump a queue the conditions held back.
+  const takesSlot = (task, status, now) => { promote(now); return mayEnter(task, status); };
+
   // Lowering a limit below the current count moves nothing; it only refuses the next card.
   const assertRoom = (status) => {
     if (hasRoom(status)) return;
@@ -284,13 +291,13 @@ export function openStore(path) {
     task.queuedAt = null;
   };
 
-  // Fills every free slot from its queue in queueOrder. A pr card that overlaps a PR in review is skipped,
-  // not waited for: it keeps its place while the next card that fits goes first.
+  // Fills every free slot from its queue in queueOrder. A pr card that overlaps a PR in review, or a card whose claim
+  // conditions do not pass, is skipped, not waited for: it keeps its place while the next card that fits goes first.
   const promote = (now = Date.now()) => {
     for (const slot of SLOTS) {
       for (const task of queueOf(all(), slot)) {
         if (!hasRoom(task.status)) break;
-        if (!fits(task, task.status)) continue;
+        if (!mayEnter(task, task.status)) continue;
         unqueue(task, now);
         save(task);
       }
@@ -536,7 +543,7 @@ export function openStore(path) {
       const from = task.heldFrom;
       if (task.status !== 'todo' || task.needsInput || !LIMITED_STATES.includes(from)) return false;
       assertQueueRoom();
-      const queued = !fits(task, from);
+      const queued = !takesSlot(task, from, now);
       task.status = from;
       task.queuedAt = queued ? new Date(now).toISOString() : null;
       if (!queued) task.heldFrom = null;
@@ -554,6 +561,11 @@ export function openStore(path) {
       task.heldFrom = null;
       return save(task);
     },
+
+    // entryGate(task, status) -> may the card take a free slot of that step now? promoteQueue asks again for every waiting card:
+    // the conditions change without a board event.
+    setEntryGate: (gate) => { entryGate = gate; },
+    promoteQueue: () => promote(),
 
     // Books one named todo. null: no such task; false: it is not todo or needs input.
     claimById(id, input, now = Date.now()) {
@@ -586,7 +598,7 @@ export function openStore(path) {
     listRuns: taskId => taskId ? newestFirst(taskRuns.all(taskId).map(readRun)) : allRuns(),
 
     // The holder of a claim asks for the next working state and the board moves the card. When that state is full
-    // the card still moves, queued (queuedAt): it holds no slot until promote() gives it the next free one.
+    // (or its claim conditions do not pass) the card still moves, queued (queuedAt): it holds no slot until promote() gives it the next free one.
     // null: no such task; false: the claim is not the caller's, or the card is already at the last working state.
     advance(id, input, now = Date.now()) {
       const { agentId } = pickClaimFields(input);
@@ -597,9 +609,10 @@ export function openStore(path) {
       if (task.claimedBy !== agentId || !LIMITED_STATES.includes(task.status) || !next) return false;
       // An active card moving on within Steps 1-3 keeps the coding slot it holds.
       const keepsSlot = !task.queuedAt && slotOf(next) === slotOf(task.status);
+      const enters = keepsSlot || takesSlot(task, next, now);
       unqueue(task, now);
       task.status = next;
-      task.queuedAt = keepsSlot || fits(task, next) ? null : new Date(now).toISOString();
+      task.queuedAt = enters ? null : new Date(now).toISOString();
       task.statusHistory.push({ status: next, at: new Date(now).toISOString() });
       save(task);
       promote();
@@ -621,10 +634,11 @@ export function openStore(path) {
       } else {
         return false;
       }
+      const enters = takesSlot(task, 'implement', now);
       unqueue(task, now);
       task.status = 'implement';
       task.leaseUntil = new Date(now + leaseSeconds * 1000).toISOString();
-      task.queuedAt = fits(task, 'implement') ? null : new Date(now).toISOString();
+      task.queuedAt = enters ? null : new Date(now).toISOString();
       task.statusHistory.push({ status: 'implement', at: new Date(now).toISOString() });
       save(task);
       promote(now);
