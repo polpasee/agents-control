@@ -14,7 +14,7 @@ import { worktreeOf, setupWorktree, cleanupMerged, cleanupNoPr, cleanupError, sw
 import { startOf, groupBusyNow, reused, stallVerdict, retryable, stalledStop, mayRetry, quotaRefusal, prStale, mainRedAfter } from './recovery.js';
 import { DISK_CLEAN_COOLDOWN_MS } from './diskclean.js';
 import { fromSource } from './operations.js';
-import { mergeReviewed, mergeState } from './merge.js';
+import { lightRefusalOf, mergeReviewed, mergeState } from './merge.js';
 import { heavyLockAlert } from './gates.js';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -135,7 +135,7 @@ export function createRunner(store, {
   diskClean, diskCleanCooldownMs = DISK_CLEAN_COOLDOWN_MS,
 } = {}) {
   // startOf: when a pid's process started (pid reuse); groupBusy: does an agent have a live process of its own (stall check).
-  const probes = { ...defaultProbes(runsDir), startOf, groupBusy: groupBusyNow, prDiff, prHead, heavyLockAlert, mergeReviewed, mergeState, cleanupMerged, ...given };
+  const probes = { ...defaultProbes(runsDir), startOf, groupBusy: groupBusyNow, prDiff, prHead, heavyLockAlert, lightRefusalOf, mergeReviewed, mergeState, cleanupMerged, ...given };
   mkdirSync(runsDir, { recursive: true });
   const urlOf = () => (typeof boardUrl === 'function' ? boardUrl() : boardUrl);
   const children = new Map(); // runId -> ChildProcess, for runs this server started
@@ -333,6 +333,7 @@ export function createRunner(store, {
       worktree: worktree.dir, branch: worktree.branch, repoPath: profile.path, ct: CT,
       gateQuick: gate('quick'), gateFast: gate('fast'),
       ...(kind !== 'verifier' && { gateFull: gate('full') }),
+      ...(kind === 'reviewer' && { gateLight: gate('light') }),
       gateBuild: gate('build'), gateE2e: gate('e2e'), ciPath: profile.ciPath || 'none',
       ...values,
     }));
@@ -687,6 +688,22 @@ export function createRunner(store, {
     return note ? patchRun(started.id, { note }) : started;
   };
 
+  // Light merges on main that no full run has tested yet, per repository (settings table, so a restart keeps them).
+  const lightState = (task) => ({ unverified: store.getConfig('lightMerges')?.[task.repository] ?? 0, mainRed: task.repository in mainRedMap() });
+  const noteTier = (repository, tier) => {
+    if (!tier) return;
+    const all = store.getConfig('lightMerges') ?? {};
+    store.setConfig('lightMerges', { ...all, [repository]: tier === 'light' ? (all[repository] ?? 0) + 1 : 0 });
+  };
+  // GET /api/tasks/:id/light-gate, asked by ct gate light; the merge asks again. null: no such task; false: not in review.
+  const lightGate = async (id) => {
+    const task = store.get(id);
+    if (!task) return null;
+    if (task.status !== 'pr' || !task.pullRequestNumber) return false;
+    const reason = await probes.lightRefusalOf({ task, profile: profileOf(task), ...lightState(task) });
+    return { ok: reason === null, reason };
+  };
+
   const merging = new Set();
   // A durable receipt precedes the only external write. Recovery only reads GitHub.
   const reconcile = async id => {
@@ -708,6 +725,7 @@ export function createRunner(store, {
       const restored = store.transaction(() => {
         if (!matches()) return false;
         patchRun(run.id, { pendingMerge: null, reconciledAt: nowIso() });
+        noteTier(receipt.repository, receipt.tier);
         return store.update(id, { status: 'done', reviewerDefects: receipt.reviewerDefects, lastError: '' });
       });
       if (restored && !activeRunOf(id)) cleanup(id);
@@ -737,13 +755,14 @@ export function createRunner(store, {
     if (!stillCurrent()) return false;
     merging.add(id);
     try {
-      const beforeMerge = () => patchRun(run.id, { pendingMerge: {
-        repository: task.repository, pullRequestNumber: task.pullRequestNumber, head, reviewerDefects,
+      const beforeMerge = (tier) => patchRun(run.id, { pendingMerge: {
+        repository: task.repository, pullRequestNumber: task.pullRequestNumber, head, reviewerDefects, tier,
       } });
-      await probes.mergeReviewed({ task, profile, head, stillCurrent, beforeMerge });
+      const tier = await probes.mergeReviewed({ task, profile, head, stillCurrent, beforeMerge, ...lightState(task) });
       return store.transaction(() => {
         if (!stillCurrent()) return false;
         patchRun(run.id, { pendingMerge: null });
+        noteTier(task.repository, tier);
         return store.update(id, { status: 'done', reviewerDefects });
       });
     } finally {
@@ -1173,7 +1192,7 @@ export function createRunner(store, {
   };
 
   return {
-    run, start, verify, verdict, finding, rework, review, cleanup, sweep, stop, tick, drain, evaluate, refreshIfStale, onAdvance, onCompleteNoPr, advanceGate, reportMainRed, clearMainRed, mainRed: mainRedState,
+    run, start, verify, verdict, finding, rework, review, lightGate, cleanup, sweep, stop, tick, drain, evaluate, refreshIfStale, onAdvance, onCompleteNoPr, advanceGate, reportMainRed, clearMainRed, mainRed: mainRedState,
     cleanDisk: diskClean && (() => maybeCleanDisk(Date.now(), { force: true })),
     reviewTarget, merge, reconcile, previewDrain,
     pause: (taskId, runId) => setPaused(taskId, true, runId),

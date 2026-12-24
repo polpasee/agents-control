@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { annotationsPath, gateCommand, localGatesPass, ciVerdict } from './gates.js';
+import { annotationsPath, gateCommand, lightRefusal, localGatesPass, ciVerdict } from './gates.js';
 import { worktreeOf } from './worktrees.js';
 
 function command(bin, args, cwd, input) {
@@ -22,8 +22,23 @@ export async function mergeState({ repository, pullRequestNumber }) {
   return JSON.parse(raw);
 }
 
+// Why the card's PR needs the full gate, or null when its light gate is enough; read from GitHub, never from the card.
+export async function lightRefusalOf({ task, profile, unverified, mainRed }, run = command) {
+  if (!gateCommand(profile, 'light')) return `no light gate set for ${task.repository}`;
+  const target = [String(task.pullRequestNumber), '--repo', task.repository];
+  let pr = null;
+  let diff = null;
+  try {
+    pr = JSON.parse(await run(ghBin(), ['pr', 'view', ...target, '--json', 'additions,deletions,changedFiles,files'], homedir()));
+    diff = await run(ghBin(), ['pr', 'diff', ...target], homedir());
+  } catch { /* unread: lightRefusal asks for full */ }
+  return lightRefusal({ workType: task.workType, pr, diff, unverified, mainRed });
+}
+
 // The server selects the worktree, repository, gates and PR. The caller supplies only the candidate SHA.
-export async function mergeReviewed({ task, profile, head, stillCurrent, beforeMerge }, run = command) {
+// tier (given to beforeMerge and returned): 'light' = merged without full; 'full' = full passed on top of the current main,
+// so it tested the `unverified` light merges too; null = neither.
+export async function mergeReviewed({ task, profile, head, stillCurrent, beforeMerge, unverified = 0, mainRed = false }, run = command) {
   const { dir } = worktreeOf(profile.path, task.id);
   const git = (...args) => run('git', args, dir);
   const gh = (...args) => run(ghBin(), args, dir);
@@ -35,10 +50,19 @@ export async function mergeReviewed({ task, profile, head, stillCurrent, beforeM
   const gates = Object.fromEntries(Object.entries(task.gates ?? {}).filter(([name, record]) =>
     record?.command && record.command === gateCommand(profile, name)));
   const local = localGatesPass(gates, head, profile);
-  if (!local.ok) throw new Error('Missing current gates: ' + local.missing.join(', '));
+  const light = !local.ok && localGatesPass(gates, head, profile, true).ok;
+  if (!local.ok && !light) throw new Error('Missing current gates: ' + local.missing.join(', '));
   const info = await view('number,state,isDraft,mergeStateStatus,headRefOid,statusCheckRollup,headRefName,title,body');
   if (info.number !== task.pullRequestNumber || info.state !== 'OPEN' || info.isDraft !== false ||
       info.headRefOid !== head) throw new Error('PR changed or not ready to merge.');
+  let tier = light ? 'light' : null;
+  if (light) {
+    const refusal = await lightRefusalOf({ task, profile, unverified, mainRed }, run);
+    if (refusal) throw new Error(`Missing current gates: full (light is not enough: ${refusal})`);
+  } else if (unverified) {
+    const behind = await gh('api', `repos/${task.repository}/compare/HEAD...${head}`, '-q', '.behind_by').catch(() => null);
+    if (behind === '0') tier = 'full';
+  }
   const checks = info.statusCheckRollup;
   const annotations = new Map();
   for (const c of Array.isArray(checks) ? checks : []) {
@@ -64,10 +88,11 @@ export async function mergeReviewed({ task, profile, head, stillCurrent, beforeM
   if (await git('rev-parse', 'HEAD') !== head || await git('status', '--porcelain', '--', '.', ':!.context') || !stillCurrent()) {
     throw new Error('Reviewer, worktree or gates changed during the merge check.');
   }
-  beforeMerge?.();
+  beforeMerge?.(tier);
   await gh('pr', 'merge', ...target, '--squash', '--match-head-commit', head);
   const result = await view('number,state,headRefOid');
   if (result.state !== 'MERGED' || result.number !== info.number || result.headRefOid !== head) {
     throw new Error('GitHub did not confirm this merge. Check the PR before retrying.');
   }
+  return tier;
 }

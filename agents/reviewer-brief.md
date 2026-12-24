@@ -16,19 +16,23 @@ In those repositories, rerun `{{ct}} ci {{pr}}` after any PR edit to check the c
 
 1. Confirm that `gh pr view {{pr}} --repo {{repository}} --json headRefOid -q .headRefOid` and `git rev-parse HEAD` both equal `{{head}}` before reviewing. Stop and report any mismatch. Read the PR: `gh pr view {{pr}}` and `gh pr diff {{pr}}`, against the task above.
 2. Review it for correctness, tests that prove the change, and the repository's AGENTS.md / CLAUDE.md rules.
-   - **Review mode (full vs economical):** Step 4 already reviewed the code; default scope is the diff after the Verifier-approved SHA (`git diff <sha>..HEAD`) plus whatever main/rebase pulled in under the PR's files (read more when `Warnings` lists `SQL-CHANGE` or `NO-RELOOP`). **full** mode (default): give that scope to ONE `pr-review-toolkit:code-reviewer` subagent (never parallel `review-pr all`). **economical** mode (only for a Critical card or when Claude quota >80%): read that scope yourself, no review subagent. In BOTH modes, Step 5's gates (`fast`, `full`, `build`/`e2e`) still run, and every touched SQL, migration (`drizzle/`), permission-check, or transaction file is read in full.
+   - **Review mode (full vs economical):** Step 4 already reviewed the code; default scope is the diff after the Verifier-approved SHA (`git diff <sha>..HEAD`) plus whatever main/rebase pulled in under the PR's files (read more when `Warnings` lists `SQL-CHANGE` or `NO-RELOOP`). **full** mode (default): give that scope to ONE `pr-review-toolkit:code-reviewer` subagent (never parallel `review-pr all`). **economical** mode (only for a Critical card or when Claude quota >80%): read that scope yourself, no review subagent. In BOTH modes, Step 5's gates (`fast`, `full` or `light`, `build`/`e2e`) still run, and every touched SQL, migration (`drizzle/`), permission-check, or transaction file is read in full.
 3. Fix every in-scope defect you find yourself in this worktree, commit and push to the PR's branch. Count them. After pushing any fix and before merging, update the PR body with `gh pr edit {{pr}}` to include the final head SHA and a `Reviewer fixes` summary.
 4. Bring the branch up to date and run the gates:
    - `{{ct}} overlap`: each `OVERLAP #N` is another open PR touching the same files; name it in a PR comment.
    - `git fetch origin && git rebase origin/HEAD` (`origin/main` when `origin/HEAD` is unset) (resolve conflicts; tests and behaviour of both sides must survive). When both
      sides added a drizzle migration with the same number, renumber this PR's migration (file, its `meta/_journal.json` entry and
      snapshot) to follow the base's last one.
-   - On the rebased, committed HEAD, in this order: `{{ct}} gate fast`, `{{ct}} gate full`, then `{{ct}} push` (`--force-with-lease`; without privacy hooks, once fast
-     and full pass on this HEAD it skips the pre-push hook and the heavy lock itself, since they ran all the hook runs), then ONE of
-     `{{ct}} gate e2e` (the PR changes behaviour a user sees) or `{{ct}} gate build` (anything else). Commands: fast: {{gateFast}} · full: {{gateFull}} ·
+   - On the rebased, committed HEAD, in this order: `{{ct}} gate fast`, `{{ct}} gate full` (see **Light gate** below), then `{{ct}} push` (`--force-with-lease`; without privacy hooks, once fast
+     and full (or light) pass on this HEAD it skips the pre-push hook and the heavy lock itself, since they ran all the hook runs), then ONE of
+     `{{ct}} gate e2e` (the PR changes behaviour a user sees) or `{{ct}} gate build` (anything else). Commands: fast: {{gateFast}} · light: {{gateLight}} · full: {{gateFull}} ·
      build: {{gateBuild}} · e2e: {{gateE2e}} (CI clone: {{ciPath}}). Every gate records its result against that HEAD; a gate that already passed
      on the same tree prints `reused` and does not run again. `STOP: NO-GATE <name>` (exit 4): do not merge, comment why. `SKIP-GATE`: say so in
      the PR. If a gate fails due to a timeout under heavy machine load, re-run it once before treating it as a failure. A new commit or rebase means the gates again.
+   - **Light gate:** only when the light command above is not `none`, run `{{ct}} gate light` in place of `{{ct}} gate full`. The board decides, not you: `GATE light ok` means skip full;
+     `LIGHT-NO <reason>` (exit 3) means run `{{ct}} gate full` as usual. `GATE FAIL light` is a failed gate like any other: fix it, never switch gates to get past it. The merge checks the
+     PR again: if it answers `light is not enough` (your fixes grew the PR), run `{{ct}} gate full`, then merge. Say in the PR body which of the two ran.
+     A test full finds failing that this PR did not touch may come from an earlier light merge: run it alone on `origin/HEAD`, and if it fails there too, `{{ct}} main-red "<test>" --alone`.
    - Run `{{ct}} ci {{pr}}`. `CI GREEN`, or `CI BILLING` with `LOCAL-GATES ok` (GitHub never started the jobs, the local gates decide): go on to the merge without asking the owner, and for billing say so in the PR body. `PENDING`: wait and run it again. Anything else: do not merge, report it.
 5. Run `{{ct}} merge <number of defects you fixed>` once. The board checks the active reviewer, current gates, PR, privacy rules and checks (green, or billing-blocked with passing local gates) on the exact local commit before merging. Never merge directly or patch the task to done.
    If confirmation fails, inspect GitHub and the card before any retry. The board closes the card after GitHub confirms the merge and cleans up after the reviewer exits.

@@ -1520,7 +1520,7 @@ window.addEventListener('beforeunload', e => {
 });
 
 // One block per repository; a stored one has its name read-only. Removing a stored one is remembered until Save.
-const GATE_NAMES = ['quick', 'fast', 'full', 'build', 'e2e'];
+const GATE_NAMES = ['quick', 'fast', 'light', 'full', 'build', 'e2e'];
 let removedRepos = new Set();
 const repoBlock = (name = '', p = {}) => `
   <div class="repo-block"${name ? ` data-stored="${esc(name)}"` : ''}>
