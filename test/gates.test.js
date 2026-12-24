@@ -56,9 +56,17 @@ test('lightRefusal: only a small, fully read, low-risk PR may skip full', () => 
     assert.equal(refusal({ pr: pr(['app/landing/page.tsx', path]) }), `changes ${path}`);
   }
   assert.match(refusal({ diff: diff('+const rows = await db.select().from(users);', 'lib/users.ts') }), /SQL in lib\/users\.ts/);
-  for (const line of ['-  if (!hasPermission(user)) return null;', '+  const session = await auth();', '+  if (canEdit(user)) return x;', '+  await requireAuth();', '-  if (user.isAdmin) return x;', '+type SessionUser = string;']) {
-    assert.match(refusal({ diff: diff(line) }), /permissions, auth or sessions/);
+  assert.match(refusal({ diff: diff('-const rows = await db.select().from(users);', 'lib/users.ts') }), /SQL in lib\/users\.ts/, 'removed SQL counts');
+  assert.match(refusal({ diff: 'diff --git a/lib/auth/check.ts b/lib/check.ts\nsimilarity index 100%\nrename from lib/auth/check.ts\nrename to lib/check.ts\n' }), /moves or copies/);
+  assert.equal(refusal({ diff: diff('+  <div role="status" title="The author can cancel()">') }), null);
+  for (const line of ['-  if (!hasPermission(user)) return null;', '+  const session = await auth();', '+  if (canEdit(user)) return x;', '+  await requireAuth();', '-  if (user.isAdmin) return x;', '+type SessionUser = string;', '+  if (user.ROLE === 1) return x;',
+    '-  if (ownerId !== me) throw forbidden();', '+  cookies().set(name, value);', '-  verifyToken(t);', '-  .where(eq(a.vendor, vendor))']) {
+    assert.match(refusal({ diff: diff(line) }), /access, auth, sessions/);
   }
+  for (const path of ['wiki/architecture/auth.md', 'tests/unit/landing.test.tsx']) {
+    assert.equal(refusal({ pr: pr([path]), diff: diff('+the admin role needs a token', path) }), null, 'docs and tests change no behaviour');
+  }
+  assert.match(refusal({ diff: `${diff('+fine', 'a.md')}${diff('-  requireAdmin();')}` }), /access, auth/, 'each line belongs to its own file');
   for (const unread of [{ pr: null }, { diff: null }, { diff: '' }, { pr: pr([]) }, { pr: { ...pr(['a.ts']), changedFiles: 2 } }, { pr: { ...pr(['a.ts']), additions: undefined } }]) {
     assert.match(refusal(unread), /could not be read/);
   }

@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { sqlFiles } from './warnings.js';
+import { DIFF_FILE, sqlFiles, TEST_PATH } from './warnings.js';
 
 export const GATE_NAMES = ['quick', 'fast', 'light', 'full', 'build', 'e2e'];
 // Run on a committed tree, one at a time on the whole machine, and in the CI clone (ciPath) when the profile has one.
@@ -141,7 +141,8 @@ export function localGatesPass(gates, sha, profile, light = false) {
 export const LIGHT = { lines: 100, files: 8, unverified: 4 };
 const LIGHT_PATH = /\.(tsx?|css|md)$/; // so no migration, dependency, script, Python or CI file
 const RISKY_PATH = /(^|\/)(\(?auth\)?|api|db|drizzle|migrations?|middleware|proxy)(\/|\.)|permission|can-edit|session|\.config\./i;
-const RISKY_LINE = /^[+-](?!\+\+ |-- ).*([Pp]ermission|[Ss]ession|\b[Aa]uth|[a-z](Auth|Admin)|\bcan[A-Z]\w*\()/m;
+const RISKY_WORD = /permission|session|auth(?!or)|admin|owner|\brole(?!=)|token|cookie|jwt|password|secret|forbidden|\b(require|verify)\w*\(|\.where\(/i;
+const RISKY_CALL = /\bcan[A-Z]\w*\(/;
 const RISKY_WORK = ['migration', 'concurrency-permissions'];
 
 // Why this PR needs the full gate, or null when light is enough. pr = gh's { additions, deletions, changedFiles, files }.
@@ -154,11 +155,20 @@ export function lightRefusal({ workType, pr, diff, unverified, mainRed }) {
   const lines = pr.additions + pr.deletions;
   if (lines > LIGHT.lines) return `${lines} changed lines (limit ${LIGHT.lines})`;
   if (paths.length > LIGHT.files) return `${paths.length} changed files (limit ${LIGHT.files})`;
-  const risky = paths.find((p) => !LIGHT_PATH.test(p) || RISKY_PATH.test(p));
+  const risky = paths.find((p) => !LIGHT_PATH.test(p) || (RISKY_PATH.test(p) && !p.endsWith('.md')));
   if (risky) return `changes ${risky}`;
-  const [sql] = sqlFiles(diff);
+  // gh lists a moved file under its new name only.
+  if (/^(rename|copy) from /m.test(diff)) return 'moves or copies a file';
+  // Removed lines count like added ones: dropping a check or a filter is as risky as adding one. Docs and tests change no
+  // behaviour, and the light gate runs the changed tests.
+  let path = '';
+  const changed = diff.split('\n').filter((l) => {
+    path = DIFF_FILE.exec(l)?.[1] ?? path;
+    return /^[+-](?!\+\+ |-- )/.test(l) && !path.endsWith('.md') && !TEST_PATH.test(path);
+  });
+  const [sql] = sqlFiles(diff.replace(/^-(?!-- )/gm, '+'));
   if (sql) return `changes SQL in ${sql}`;
-  return RISKY_LINE.test(diff) ? 'changes a line about permissions, auth or sessions' : null;
+  return changed.some((l) => RISKY_WORD.test(l) || RISKY_CALL.test(l)) ? 'changes a line about access, auth, sessions or a query filter' : null;
 }
 
 // A gate that passed cleanly with the same command on this exact tree need not run again (a rebase onto an unmoved

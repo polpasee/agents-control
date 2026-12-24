@@ -5,10 +5,10 @@ import { join } from 'node:path';
 // Reviewer warnings:
 // SQL-CHANGE / SQL-CHANGE UNKNOWN (PR diff touches SQL or migrations) and NO-RELOOP (first verifier score below
 // passScore with no second round, or a Step 3 Implement run ended after the last scored Step 4 Verifier round).
-const TEST_PATH = /(^|\/)(tests?|__tests__|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$/;
+export const TEST_PATH = /(^|\/)(tests?|__tests__|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$/;
 const CODE_PATH = /\.([cm]?[jt]sx?|py|sql)$/;
 const COMMENT_ADD = /^\+\s*(\/\/|\/\*|\*|#)/;
-const DIFF_FILE = /^diff --git .* "?b\/(.*?)"?$/;
+export const DIFF_FILE = /^diff --git .* "?b\/(.*?)"?$/;
 const DB_CHAIN = /^\+\s*\.(?:select|insert|update|delete)\(/;
 
 const SQL_CAST = "|[\\w'\")]::[a-z_]+\\b"; // in a .tsx file `li::marker` is CSS, not Postgres
