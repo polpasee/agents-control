@@ -433,6 +433,12 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
           return send(res, 409, { error: err.message });
         }
       }
+      if (resource === 'tasks' && sub === 'light-gate' && req.method === 'GET') {
+        if (!runner) return send(res, 501, { error: 'runner is not enabled' });
+        const out = await runner.lightGate(id);
+        if (out === null) return send(res, 404, { error: 'not found' });
+        return out ? send(res, 200, out) : send(res, 409, { error: 'The card has no PR in review' });
+      }
       if (resource === 'tasks' && sub === 'review-target' && req.method === 'GET') {
         if (!runner) return send(res, 501, { error: 'runner is not enabled' });
         const target = runner.reviewTarget(id);

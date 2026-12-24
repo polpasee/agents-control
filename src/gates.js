@@ -4,10 +4,11 @@ import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { sqlFiles } from './warnings.js';
 
-export const GATE_NAMES = ['quick', 'fast', 'full', 'build', 'e2e'];
+export const GATE_NAMES = ['quick', 'fast', 'light', 'full', 'build', 'e2e'];
 // Run on a committed tree, one at a time on the whole machine, and in the CI clone (ciPath) when the profile has one.
-export const HEAVY = ['full', 'build', 'e2e'];
+export const HEAVY = ['light', 'full', 'build', 'e2e'];
 // A missing fast/full gate stops the agent (NO-GATE), as TP's ci-fast / full-suite did; a missing quick/build/e2e is skipped.
 export const REQUIRED = ['fast', 'full'];
 
@@ -124,12 +125,40 @@ export function ciVerdict(checks, annotationsOf) {
 }
 
 // The billing-blocked fallback merge gate: the board recorded passing, clean fast and full gates and a passing build or e2e
-// gate on `sha`. A profile with neither build nor e2e set needs fast and full only.
-export function localGatesPass(gates, sha, profile) {
+// gate on `sha`. A profile with neither build nor e2e set needs fast and full only. light: a light pass stands in for full,
+// unless full ran on `sha` and did not pass.
+export function localGatesPass(gates, sha, profile, light = false) {
   const ok = (name) => gates?.[name]?.head === sha && gates[name].exit === 0 && !gates[name].dirty;
+  const lightCovers = light && ok('light') && gates.full?.head !== sha;
   const second = ['build', 'e2e'].filter((n) => gateCommand(profile, n));
-  const missing = [...['fast', 'full'].filter((n) => !ok(n)), ...(second.length && !second.some(ok) ? [second.join(' or ')] : [])];
+  const missing = [...['fast', 'full'].filter((n) => !ok(n) && !(n === 'full' && lightCovers)), ...(second.length && !second.some(ok) ? [second.join(' or ')] : [])];
   return { ok: missing.length === 0, missing };
+}
+
+// The light tier: a small, low-risk PR may merge on the profile's `light` gate instead of `full`. Nothing is dropped, only
+// delayed: every PR is rebased on main, so the next full run also tests the light merges before it, and after `unverified`
+// of them in a row the next PR must run full. Anything unknown means full.
+export const LIGHT = { lines: 100, files: 8, unverified: 4 };
+const LIGHT_PATH = /\.(tsx?|css|md)$/; // so no migration, dependency, script, Python or CI file
+const RISKY_PATH = /(^|\/)(\(?auth\)?|api|db|drizzle|migrations?|middleware|proxy)(\/|\.)|permission|can-edit|session|\.config\./i;
+const RISKY_LINE = /^[+-](?!\+\+ |-- ).*([Pp]ermission|[Ss]ession|\b[Aa]uth|[a-z](Auth|Admin)|\bcan[A-Z]\w*\()/m;
+const RISKY_WORK = ['migration', 'concurrency-permissions'];
+
+// Why this PR needs the full gate, or null when light is enough. pr = gh's { additions, deletions, changedFiles, files }.
+export function lightRefusal({ workType, pr, diff, unverified, mainRed }) {
+  if (mainRed) return 'main is red';
+  if (unverified >= LIGHT.unverified) return `${unverified} light merges since the last full run`;
+  if (RISKY_WORK.includes(workType)) return `work type ${workType}`;
+  const paths = (pr?.files ?? []).map((f) => f.path);
+  if (![pr?.additions, pr?.deletions, pr?.changedFiles].every(Number.isInteger) || !paths.length || paths.length !== pr.changedFiles || !diff) return 'the PR could not be read in full';
+  const lines = pr.additions + pr.deletions;
+  if (lines > LIGHT.lines) return `${lines} changed lines (limit ${LIGHT.lines})`;
+  if (paths.length > LIGHT.files) return `${paths.length} changed files (limit ${LIGHT.files})`;
+  const risky = paths.find((p) => !LIGHT_PATH.test(p) || RISKY_PATH.test(p));
+  if (risky) return `changes ${risky}`;
+  const [sql] = sqlFiles(diff);
+  if (sql) return `changes SQL in ${sql}`;
+  return RISKY_LINE.test(diff) ? 'changes a line about permissions, auth or sessions' : null;
 }
 
 // A gate that passed cleanly with the same command on this exact tree need not run again (a rebase onto an unmoved
@@ -141,8 +170,11 @@ export function reusableGate(record, tree, command) {
 }
 
 // fast + full run everything a repository's pre-push hook runs (e.g. tsc, lint, migrations, typecheck:tests, unit),
-// so once both passed on this very HEAD, ct push may skip the hook and the heavy lock it needs.
-export const hookCovered = (gates, head) => ['fast', 'full'].every((n) => gates?.[n]?.head === head && gates[n].exit === 0 && !gates[n].dirty);
+// so once both passed on this very HEAD, ct push may skip the hook and the heavy lock it needs. A light gate must run the hook's checks too.
+export const hookCovered = (gates, head) => {
+  const ok = (n) => gates?.[n]?.head === head && gates[n].exit === 0 && !gates[n].dirty;
+  return ok('fast') && (ok('full') || ok('light'));
+};
 
 // This branch's changed files against every other open PR's: [{ number, branch, shared }].
 export function overlap(mine, prs, branch) {

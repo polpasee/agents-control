@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { freshBoard } from './helpers.js';
-import { BILLING, ciVerdict, heavyLock, heavyLockAlert, HEAVY_LOCK_OLD_MS, hookCovered, localGatesPass, overlap, reusableGate } from '../src/gates.js';
+import { BILLING, ciVerdict, heavyLock, heavyLockAlert, HEAVY_LOCK_OLD_MS, hookCovered, LIGHT, lightRefusal, localGatesPass, overlap, reusableGate } from '../src/gates.js';
 
 const CT = join(import.meta.dirname, '..', 'bin', 'ct');
 const SHA = 'a'.repeat(40);
@@ -31,6 +31,37 @@ test('localGatesPass: full and one of build/e2e, clean, on the PR head', () => {
   assert.deepEqual(localGatesPass({ fast: rec, full: { ...rec, head: 'b'.repeat(40) }, build: rec }, SHA, profile).missing, ['full']);
   assert.deepEqual(localGatesPass({ fast: { ...rec, dirty: true }, full: rec }, SHA, { gates: { full: 'x' } }).missing, ['fast']);
   assert.equal(localGatesPass({ fast: rec, full: rec }, SHA, { gates: { full: 'x' } }).ok, true);
+  assert.deepEqual(localGatesPass({ fast: rec, light: rec, e2e: rec }, SHA, profile).missing, ['full'], 'light counts only when asked for');
+  assert.equal(localGatesPass({ fast: rec, light: rec, e2e: rec }, SHA, profile, true).ok, true);
+  assert.deepEqual(localGatesPass({ fast: rec, light: { ...rec, exit: 1 }, e2e: rec }, SHA, profile, true).missing, ['full']);
+  assert.deepEqual(localGatesPass({ fast: rec, light: rec, e2e: rec, full: { ...rec, exit: 1 } }, SHA, profile, true).missing, ['full'], 'light never hides a failed full');
+  assert.deepEqual(localGatesPass({ light: rec }, SHA, profile, true).missing, ['fast', 'build or e2e']);
+});
+
+test('lightRefusal: only a small, fully read, low-risk PR may skip full', () => {
+  const diff = (line, path = 'app/landing/page.tsx') => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${line}\n`;
+  const pr = (paths, additions = 10, deletions = 5) => ({ additions, deletions, changedFiles: paths.length, files: paths.map((path) => ({ path })) });
+  const small = { workType: 'ui-text', pr: pr(['app/landing/page.tsx', 'tests/unit/landing.test.tsx', 'wiki/log.md']), diff: diff('+  <h1>Hello</h1>'), unverified: 0, mainRed: false };
+  const refusal = (patch) => lightRefusal({ ...small, ...patch });
+  assert.equal(refusal({}), null);
+  assert.equal(refusal({ unverified: LIGHT.unverified - 1, pr: pr(['a.ts'], LIGHT.lines, 0) }), null, 'the limits themselves pass');
+  assert.match(refusal({ mainRed: true }), /main is red/);
+  assert.match(refusal({ unverified: LIGHT.unverified }), /since the last full run/);
+  assert.match(refusal({ workType: 'migration' }), /work type/);
+  assert.match(refusal({ workType: 'concurrency-permissions' }), /work type/);
+  assert.match(refusal({ pr: pr(['a.ts'], LIGHT.lines, 1) }), /changed lines/);
+  assert.match(refusal({ pr: pr(Array.from({ length: LIGHT.files + 1 }, (_, i) => `${i}.ts`)) }), /changed files/);
+  for (const path of ['drizzle/0001.sql', 'package.json', 'scripts/run.mjs', 'jobs/sync.py', '.github/workflows/ci.yml', 'vitest.config.ts', 'lib/auth/helpers.ts',
+    'lib/auth.ts', 'app/(auth)/login/page.tsx', 'app/api/x/route.ts', 'lib/db/schema.ts', 'middleware.ts', 'components/permission-badge.tsx', 'lib/floor-can-edit.ts']) {
+    assert.equal(refusal({ pr: pr(['app/landing/page.tsx', path]) }), `changes ${path}`);
+  }
+  assert.match(refusal({ diff: diff('+const rows = await db.select().from(users);', 'lib/users.ts') }), /SQL in lib\/users\.ts/);
+  for (const line of ['-  if (!hasPermission(user)) return null;', '+  const session = await auth();', '+  if (canEdit(user)) return x;', '+  await requireAuth();', '-  if (user.isAdmin) return x;', '+type SessionUser = string;']) {
+    assert.match(refusal({ diff: diff(line) }), /permissions, auth or sessions/);
+  }
+  for (const unread of [{ pr: null }, { diff: null }, { diff: '' }, { pr: pr([]) }, { pr: { ...pr(['a.ts']), changedFiles: 2 } }, { pr: { ...pr(['a.ts']), additions: undefined } }]) {
+    assert.match(refusal(unread), /could not be read/);
+  }
 });
 
 test('reusableGate: a clean pass of the same command on the same tree only; hookCovered: fast and full passed on this HEAD', () => {
@@ -50,6 +81,8 @@ test('reusableGate: a clean pass of the same command on the same tree only; hook
   assert.equal(hookCovered({ fast: ok, full: { ...ok, exit: 2 } }, SHA), false);
   assert.equal(hookCovered({ fast: ok, full: { ...ok, head: 'c'.repeat(40) } }, SHA), false);
   assert.equal(hookCovered(undefined, SHA), false);
+  assert.equal(hookCovered({ fast: ok, light: ok }, SHA), true);
+  assert.equal(hookCovered({ fast: ok, light: { ...ok, exit: 1 } }, SHA), false);
 });
 
 test('overlap: shared files with other open PRs only', () => {
@@ -145,8 +178,8 @@ process.stdout.write(typeof hit[1] === 'string' ? hit[1] : JSON.stringify(hit[1]
 `, { mode: 0o755 });
 
 // A git repository with one commit, and a board card claimed by `a1` whose repository profile has `gates`.
-async function cardWithRepo(gates, ciPath = null) {
-  const board = await freshBoard();
+async function cardWithRepo(gates, ciPath = null, runner) {
+  const board = await freshBoard(runner);
   const lock = join(mkdtempSync(join(tmpdir(), 'ct-lockdir-')), 'lock');
   const ghStub = join(stubBin, `${Math.random()}.json`);
   const dir = mkdtempSync(join(tmpdir(), 'ct-gate-'));
@@ -317,6 +350,34 @@ test('ct push skips the pre-push hook (and the heavy lock) only once fast and fu
     assert.doesNotMatch(pushed.out, /HOOK-RAN/);
     assert.match(pushed.out, /PUSHED work \(pre-push hook skipped: fast and full passed on /);
     assert.equal(execFileSync('git', ['rev-parse', 'refs/heads/work'], { cwd: bare, encoding: 'utf8' }).trim(), b.head);
+  } finally {
+    b.close();
+  }
+});
+
+test('ct gate light runs only when the board allows it, then covers the push', async () => {
+  let answer = { ok: false, reason: '900 changed lines (limit 100)' };
+  const b = await cardWithRepo({ fast: 'true', light: 'echo LIGHT-RAN', full: 'true' }, null, { lightGate: async () => answer });
+  try {
+    const refused = await b.ct('gate', 'light');
+    assert.equal(refused.code, 3, refused.out);
+    assert.match(refused.out, /LIGHT-NO 900 changed lines \(limit 100\): run ct gate full/);
+    assert.doesNotMatch(refused.out, /LIGHT-RAN/);
+    assert.equal((await b.call('GET', `/tasks/${b.task.id}`)).body.gates?.light, undefined);
+    answer = false; // no PR in review
+    assert.equal((await b.ct('gate', 'light')).code, 3);
+    answer = { ok: true, reason: null };
+    const ran = await b.ct('gate', 'light');
+    assert.equal(ran.code, 0, ran.out);
+    assert.match(ran.out, /LIGHT-RAN[\s\S]*GATE light ok/);
+    assert.equal((await b.call('GET', `/tasks/${b.task.id}`)).body.gates.light.head, b.head);
+    assert.equal((await b.ct('gate', 'fast')).code, 0);
+    const bare = mkdtempSync(join(tmpdir(), 'ct-remote-'));
+    execFileSync('git', ['init', '-q', '--bare'], { cwd: bare });
+    b.g('remote', 'add', 'origin', bare);
+    b.g('checkout', '-qb', 'work');
+    writeFileSync(join(b.dir, '.git', 'hooks', 'pre-push'), '#!/bin/sh\necho HOOK-RAN; exit 1\n', { mode: 0o755 });
+    assert.match((await b.ct('push')).out, /PUSHED work \(pre-push hook skipped: fast and light passed on /);
   } finally {
     b.close();
   }

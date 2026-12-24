@@ -1039,6 +1039,44 @@ test('lost merge confirmation can be recovered only for the recorded target, wit
   assert.equal(store.get(task.id).status, 'done');
 });
 
+test('light merges are counted per repository until a full run covers them, also when the merge is recovered', async t => {
+  let tier = 'light';
+  let lost = false;
+  const seen = [];
+  const head = 'a'.repeat(40);
+  const { store, runner, call, stopAll } = await board({ probes: {
+    mergeReviewed: async ({ beforeMerge, unverified, mainRed }) => { seen.push([unverified, mainRed]); beforeMerge(tier); if (lost) throw new Error('Confirmation unavailable'); return tier; },
+    mergeState: async () => ({ number: 7, headRefOid: head, state: 'MERGED' }),
+    lightRefusalOf: async ({ unverified }) => (unverified > 1 ? 'too many' : null),
+  } });
+  t.after(stopAll);
+  const merge = async () => {
+    const task = store.create({ title: 'Demo', repository: 'org/app', status: 'pr', pullRequestNumber: 7 });
+    const run = runner.review(task.id);
+    const asked = (await call('GET', `/tasks/${task.id}/light-gate`)).body;
+    const send = () => call('POST', `/tasks/${task.id}/merge`, { agentId: run.agentId, head, reviewerDefects: 0 });
+    const { status } = await send();
+    if (lost) { assert.equal(status, 409); assert.equal((await send()).status, 200); } else assert.equal(status, 200);
+    runner.stop(task.id);
+    return asked;
+  };
+  assert.deepEqual(await merge(), { ok: true, reason: null });
+  lost = true;
+  await merge();
+  lost = false;
+  assert.deepEqual(store.getConfig('lightMerges'), { 'org/app': 2 });
+  tier = null;
+  assert.deepEqual(await merge(), { ok: false, reason: 'too many' });
+  assert.deepEqual(store.getConfig('lightMerges'), { 'org/app': 2 }, 'a merge that covers nothing keeps the count');
+  tier = 'full';
+  await merge();
+  assert.deepEqual(store.getConfig('lightMerges'), { 'org/app': 0 });
+  assert.deepEqual(seen, [[0, false], [1, false], [2, false], [2, false]]);
+  assert.equal((await call('GET', '/tasks/nope/light-gate')).status, 404);
+  const todo = store.create({ title: 'Todo', repository: 'org/app' });
+  assert.equal((await call('GET', `/tasks/${todo.id}/light-gate`)).status, 409);
+});
+
 test('manual Drain skips an unavailable review without blocking independent coding', async t => {
   const { store, runner, stopAll } = await board({ probes: { prHead: () => null, load: () => 1, freeDiskGb: () => 500 } });
   t.after(stopAll);

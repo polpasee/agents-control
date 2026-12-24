@@ -53,7 +53,7 @@ function check(ok, message) {
   if (!ok) throw new ValidationError(message);
 }
 
-const GATES = ['quick', 'fast', 'full', 'build', 'e2e'];
+const GATES = ['quick', 'fast', 'light', 'full', 'build', 'e2e'];
 const PROFILE_KEYS = ['path', 'gates', 'ciPath', 'envFile', 'migrate'];
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isCommand = (v) => typeof v === 'string' && v.trim() !== '';

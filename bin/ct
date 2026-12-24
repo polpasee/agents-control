@@ -34,6 +34,11 @@ async function gate(name) {
     console.log(`SKIP-GATE ${name}: not set for ${task.repository}; say so in the PR body`);
     return;
   }
+  if (name === 'light') {
+    // The board decides from the PR on GitHub, and again at the merge; an older board without the route means full.
+    const { status, body } = await call('GET', `/tasks/${id}/light-gate`);
+    if (status !== 200 || body.ok !== true) fail(`LIGHT-NO ${body?.reason ?? body?.error ?? status}: run ct gate full`, 3);
+  }
   const head = git('rev-parse', 'HEAD');
   const dirty = Boolean(git('status', '--porcelain', '--', '.', ':!.context'));
   if (dirty && name !== 'quick') fail(`STOP: uncommitted changes: the ${name} gate records HEAD; commit, then run it again`, 2);
@@ -118,7 +123,7 @@ async function ci(pr) {
   if (result === 'GREEN') return;
   if (result !== 'BILLING') fail(result === 'PENDING' ? 'wait, then ct ci again; still pending: report it, do not merge' : blocked);
   const { task, profile } = await profileOf();
-  const local = localGatesPass(task.gates, view.headRefOid, profile);
+  const local = localGatesPass(task.gates, view.headRefOid, profile, true);
   if (!local.ok) fail(`LOCAL-GATES MISSING ${local.missing.join(', ')} on ${view.headRefOid.slice(0, 12)}: run ct gate on the PR head, then ct ci again`);
   console.log(`LOCAL-GATES ok on ${view.headRefOid.slice(0, 12)}: CI is billing-blocked, these gates are the merge gate.`);
 }
@@ -139,7 +144,7 @@ function fail(message, code = 1) {
   process.exit(code);
 }
 
-const USAGE = 'usage: ct advance | ct show | ct verify | ct complete-nopr "<evidence>" | ct verdict <score 0-10> "<findings>" | ct rework "<findings>" | ct finding <follow-up|out-of-scope|security> "<title>" "<detail>" [--file <path>] | ct pr <number> [summary] | ct merge <defects fixed> | ct needs-input "<question>" | ct main-red "<test>" [--alone] | ct gate <quick|fast|full|build|e2e> | ct ci <pr> | ct overlap | ct push';
+const USAGE = 'usage: ct advance | ct show | ct verify | ct complete-nopr "<evidence>" | ct verdict <score 0-10> "<findings>" | ct rework "<findings>" | ct finding <follow-up|out-of-scope|security> "<title>" "<detail>" [--file <path>] | ct pr <number> [summary] | ct merge <defects fixed> | ct needs-input "<question>" | ct main-red "<test>" [--alone] | ct gate <quick|fast|light|full|build|e2e> | ct ci <pr> | ct overlap | ct push';
 // Help is never an argument: `ct needs-input --help` once put a card on HOLD with the question "--help".
 if ([cmd, ...rest].some((a) => a === '--help' || a === '-h')) { console.log(USAGE); process.exit(0); }
 if (!id || !agentId) fail('CT_TASK_ID and CT_AGENT_ID must be set', 2);
@@ -177,7 +182,7 @@ try {
       const r = spawnSync('git', ['push', '--force-with-lease', ...(covered ? ['--no-verify'] : []), '-u', 'origin', `HEAD:${branch}`], { stdio: 'inherit' });
       const took = `${Math.round((Date.now() - started) / 1000)}s${started - asked >= 1000 ? `, lock wait ${Math.round((started - asked) / 1000)}s` : ''}`;
       if (r.status !== 0) fail(`PUSH FAIL ${branch} (${took})`);
-      console.log(covered ? `PUSHED ${branch} (pre-push hook skipped: fast and full passed on ${head.slice(0, 12)}; ${took})` : `PUSHED ${branch} (${took})`);
+      console.log(covered ? `PUSHED ${branch} (pre-push hook skipped: fast and ${card.body.gates.full?.head === head ? 'full' : 'light'} passed on ${head.slice(0, 12)}; ${took})` : `PUSHED ${branch} (${took})`);
     } finally {
       release();
     }
