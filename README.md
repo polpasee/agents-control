@@ -458,7 +458,7 @@ asked of each CLI on this machine:
 
 - **Codex:** `account/rateLimits/read` on `codex app-server` over stdio (`CODEX_BIN`, default
   `~/.local/bin/codex`). A plan with only a weekly window leaves the 5-hour card empty.
-- **Claude:** `claude -p /usage` (`CLAUDE_BIN`, default `~/.local/bin/claude`), run without `ANTHROPIC_API_KEY` so it reports the subscription even when the server inherited the key.
+- **Claude:** `claude -p /usage` (`CLAUDE_BIN`, default `~/.local/bin/claude`), run without `ANTHROPIC_API_KEY` so it reports the subscription even when the server inherited the key, and with hooks off and no saved session so a check does not start your plugins' hooks.
 - **AGY:** `agy -p /usage` (`AGY_BIN`, default `~/.local/bin/agy`); only the Gemini group is shown.
 
 The server re-checks in the background after every successful task or step write (add, edit, move,

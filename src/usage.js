@@ -114,11 +114,15 @@ async function runUsage(envVar, name, args, timeout, env = process.env) {
   return (await pending).stdout;
 }
 
+// Each `claude -p /usage` is a full CLI session: hooks are off and nothing is saved, or every checkup would start the owner's
+// plugin hooks and leave one more transcript for them to scan.
+const CLAUDE_USAGE_ARGS = ['-p', '/usage', '--settings', '{"disableAllHooks":true}', '--no-session-persistence'];
+
 // With ANTHROPIC_API_KEY set (e.g. a server started from a Claude session), `claude -p /usage` bills the API key
 // and prints no subscription windows, so the key is dropped for this one call.
 const readClaude = async () => {
   const { ANTHROPIC_API_KEY, ...env } = process.env;
-  return { claude: parseClaudeUsage(await runUsage('CLAUDE_BIN', 'claude', ['-p', '/usage'], CLAUDE_TIMEOUT_MS, env)) };
+  return { claude: parseClaudeUsage(await runUsage('CLAUDE_BIN', 'claude', CLAUDE_USAGE_ARGS, CLAUDE_TIMEOUT_MS, env)) };
 };
 const readAgy = async () => parseAgyUsage(await runUsage('AGY_BIN', 'agy', ['-p', '/usage'], AGY_TIMEOUT_MS));
 
