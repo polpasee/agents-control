@@ -141,8 +141,10 @@ export function localGatesPass(gates, sha, profile, light = false) {
 export const LIGHT = { lines: 100, files: 8, unverified: 4 };
 const LIGHT_PATH = /\.(tsx?|css|md)$/; // so no migration, dependency, script, Python or CI file
 const RISKY_PATH = /(^|\/)(\(?auth\)?|api|db|drizzle|migrations?|middleware|proxy)(\/|\.)|permission|can-edit|session|\.config\./i;
-const RISKY_WORD = /permission|session|auth(?!or)|admin|owner|\brole(?!=)|token|cookie|jwt|password|secret|forbidden|\b(require|verify)\w*\(|\.where\(/i;
+const RISKY_WORD = /permission|session|auth(?!ors?\b)|admin|owner|role(?!=["'{])|token|cookie|jwt|password|secret|forbidden|\b(require|verify)\w*\(|\.where\(/i;
 const RISKY_CALL = /\bcan[A-Z]\w*\(/;
+// Outside these, a folder named tests or e2e may hold shipped code, which the checks below would skip as a test.
+const REAL_TEST = /^(tests|e2e)\/|\.(test|spec)\.tsx?$/;
 const RISKY_WORK = ['migration', 'concurrency-permissions'];
 
 // Why this PR needs the full gate, or null when light is enough. pr = gh's { additions, deletions, changedFiles, files }.
@@ -155,7 +157,7 @@ export function lightRefusal({ workType, pr, diff, unverified, mainRed }) {
   const lines = pr.additions + pr.deletions;
   if (lines > LIGHT.lines) return `${lines} changed lines (limit ${LIGHT.lines})`;
   if (paths.length > LIGHT.files) return `${paths.length} changed files (limit ${LIGHT.files})`;
-  const risky = paths.find((p) => !LIGHT_PATH.test(p) || (RISKY_PATH.test(p) && !p.endsWith('.md')));
+  const risky = paths.find((p) => !LIGHT_PATH.test(p) || (RISKY_PATH.test(p) && !p.endsWith('.md')) || (TEST_PATH.test(p) && !REAL_TEST.test(p)));
   if (risky) return `changes ${risky}`;
   // gh lists a moved file under its new name only.
   if (/^(rename|copy) from /m.test(diff)) return 'moves or copies a file';
