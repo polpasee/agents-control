@@ -52,15 +52,16 @@ test('lightRefusal: only a small, fully read, low-risk PR may skip full', () => 
   assert.match(refusal({ pr: pr(['a.ts'], LIGHT.lines, 1) }), /changed lines/);
   assert.match(refusal({ pr: pr(Array.from({ length: LIGHT.files + 1 }, (_, i) => `${i}.ts`)) }), /changed files/);
   for (const path of ['drizzle/0001.sql', 'package.json', 'scripts/run.mjs', 'jobs/sync.py', '.github/workflows/ci.yml', 'vitest.config.ts', 'lib/auth/helpers.ts',
-    'lib/auth.ts', 'app/(auth)/login/page.tsx', 'app/api/x/route.ts', 'lib/db/schema.ts', 'middleware.ts', 'components/permission-badge.tsx', 'lib/floor-can-edit.ts']) {
+    'lib/auth.ts', 'app/(auth)/login/page.tsx', 'app/api/x/route.ts', 'lib/db/schema.ts', 'middleware.ts', 'app/tests/page.tsx', 'lib/e2e/run.ts', 'components/permission-badge.tsx', 'lib/floor-can-edit.ts']) {
     assert.equal(refusal({ pr: pr(['app/landing/page.tsx', path]) }), `changes ${path}`);
   }
   assert.match(refusal({ diff: diff('+const rows = await db.select().from(users);', 'lib/users.ts') }), /SQL in lib\/users\.ts/);
   assert.match(refusal({ diff: diff('-const rows = await db.select().from(users);', 'lib/users.ts') }), /SQL in lib\/users\.ts/, 'removed SQL counts');
   assert.match(refusal({ diff: 'diff --git a/lib/auth/check.ts b/lib/check.ts\nsimilarity index 100%\nrename from lib/auth/check.ts\nrename to lib/check.ts\n' }), /moves or copies/);
-  assert.equal(refusal({ diff: diff('+  <div role="status" title="The author can cancel()">') }), null);
+  assert.equal(refusal({ diff: diff('+  <div role="status" title="The authors, or one author, can cancel()">') }), null);
   for (const line of ['-  if (!hasPermission(user)) return null;', '+  const session = await auth();', '+  if (canEdit(user)) return x;', '+  await requireAuth();', '-  if (user.isAdmin) return x;', '+type SessionUser = string;', '+  if (user.ROLE === 1) return x;',
-    '-  if (ownerId !== me) throw forbidden();', '+  cookies().set(name, value);', '-  verifyToken(t);', '-  .where(eq(a.vendor, vendor))']) {
+    '-  if (ownerId !== me) throw forbidden();', '+  cookies().set(name, value);', '-  verifyToken(t);', '-  .where(eq(a.vendor, vendor))',
+    '-  if (!isAuthorized(user)) return null;', '+  authorize(user);', '-  return unauthorized();', '+  const { authority } = user;', '-  if (!hasRole(user)) return null;', '+  const userRole = 1;', '-  role = next;']) {
     assert.match(refusal({ diff: diff(line) }), /access, auth, sessions/);
   }
   for (const path of ['wiki/architecture/auth.md', 'tests/unit/landing.test.tsx']) {
