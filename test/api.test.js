@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, usageFor } from '../server.js';
@@ -516,6 +516,26 @@ test('Token Checkup reads the Claude subscription even when the server inherited
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Token Checkup asks Claude for its usage with hooks off and no saved session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-test-'));
+  const bin = join(dir, 'claude');
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > '${join(dir, 'args')}'\necho "Current session: 2% used"\n`);
+  chmodSync(bin, 0o755);
+  const saved = process.env.CLAUDE_BIN;
+  process.env.CLAUDE_BIN = bin;
+  try {
+    await createUsage(undefined, (id) => id === 'claude').refresh();
+    const args = readFileSync(join(dir, 'args'), 'utf8').trim().split('\n');
+    assert.deepEqual(args.slice(0, 2), ['-p', '/usage']);
+    assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), { disableAllHooks: true });
+    assert.ok(args.includes('--no-session-persistence'));
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_BIN;
+    else process.env.CLAUDE_BIN = saved;
     rmSync(dir, { recursive: true, force: true });
   }
 });
