@@ -210,14 +210,21 @@ export function openStore(path) {
   const selectOne = db.prepare('SELECT data FROM tasks WHERE id = ?');
   const upsert = db.prepare('INSERT INTO tasks (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data');
 
+  // A resume marker belongs to a HOLD in todo or to the step it resumes. Normalize older cards on read too.
+  const normalizeHeld = (task) => {
+    if (task.heldFrom && task.status !== 'todo' && task.status !== task.heldFrom) task.heldFrom = null;
+    return task;
+  };
+  const readTask = (row) => normalizeHeld(JSON.parse(row.data));
   // Deleting a card only hides it: its scored run still counts on the Performance tab.
-  const all = () => selectAll.all().map((r) => JSON.parse(r.data));
+  const all = () => selectAll.all().map(readTask);
   const get = (id) => {
     const row = selectOne.get(id);
-    const task = row && JSON.parse(row.data);
+    const task = row && readTask(row);
     return task && !task.deletedAt ? task : null;
   };
   const save = (task) => {
+    normalizeHeld(task);
     task.updatedAt = new Date(Math.max(Date.now(), (Date.parse(task.updatedAt) || 0) + 1)).toISOString();
     upsert.run(task.id, JSON.stringify(task));
     return task;
@@ -473,6 +480,7 @@ export function openStore(path) {
         if (task.status === 'todo' && LIMITED_STATES.includes(fields.status)) assertQueueRoom();
         if (slotOf(fields.status) !== slotOf(task.status)) assertRoom(fields.status);
         unqueue(task, Date.now());
+        task.heldFrom = null;
         task.statusHistory.push({ status: fields.status, at: new Date().toISOString() });
       }
       Object.assign(task, fields);
@@ -532,8 +540,8 @@ export function openStore(path) {
     },
 
     // A card the owner answered after a HOLD goes back to the state it was held in (heldFrom), claimed by agentId, keeping
-    // its attempts, score and PR. When that state is full the card is claimed queued there (queuedAt) and keeps heldFrom
-    // until promote() frees it and the Runner starts its step. null: no such task; false: not a todo card held from a
+    // its attempts, score and PR. When that state is full the card is claimed queued there (queuedAt).
+    // The marker stays until the Runner starts its step. null: no such task; false: not a todo card held from a
     // working state, or still on HOLD.
     resumeHeld(id, input, now = Date.now()) {
       const { agentId, leaseSeconds } = pickClaimFields(input);
@@ -546,7 +554,6 @@ export function openStore(path) {
       const queued = !takesSlot(task, from, now);
       task.status = from;
       task.queuedAt = queued ? new Date(now).toISOString() : null;
-      if (!queued) task.heldFrom = null;
       task.claimedBy = agentId;
       task.claimedAt = new Date(now).toISOString();
       task.leaseUntil = new Date(now + leaseSeconds * 1000).toISOString();
@@ -554,10 +561,10 @@ export function openStore(path) {
       return save(task);
     },
 
-    // A queued resume that promote() let in: its held step starts now, so it no longer waits on heldFrom.
+    // Consume the resume marker when the Runner records an attempt at the held step.
     clearHeld(id) {
       const task = get(id);
-      if (!task) return null;
+      if (!task?.heldFrom || task.status !== task.heldFrom || task.queuedAt) return;
       task.heldFrom = null;
       return save(task);
     },
@@ -584,6 +591,7 @@ export function openStore(path) {
       if (task.claimedBy !== agentId || !['explore', 'plan', 'implement', 'verify'].includes(task.status)) return false;
       unqueue(task, now);
       task.status = 'todo';
+      task.heldFrom = null;
       task.claimedBy = task.claimedAt = task.leaseUntil = null;
       task.statusHistory.push({ status: 'todo', at: new Date(now).toISOString() });
       save(task);

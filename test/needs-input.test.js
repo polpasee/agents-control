@@ -213,6 +213,36 @@ test('needs-input rejects an expired lease and releases the card without HOLD or
   }
 });
 
+test('an answered verify HOLD keeps its place in the workflow after its queued lease expires', async () => {
+  const { store, close } = await freshBoard();
+  try {
+    store.updateSettings({ limits: { verify: 1 } });
+    const { id } = store.create({ title: 'Resume verification' });
+    const claim = { agentId: 'a1', leaseSeconds: 1 };
+    const now = Date.now();
+    store.claimById(id, claim, now);
+    for (let i = 0; i < 3; i++) store.advance(id, claim, now);
+    const before = store.update(id, { reviewScore: 7, pullRequestNumber: 12 });
+    store.needsInput(id, { agentId: claim.agentId, question: 'Which option?' }, now);
+    const blocker = store.create({ title: 'Occupied slot', status: 'verify' });
+    store.update(id, { description: 'Use the first option.' });
+    const queued = store.resumeHeld(id, claim, now);
+    assert.ok(queued.queuedAt);
+
+    // Free the slot after the queued claim expires.
+    const later = now + 1000;
+    assert.equal(store.heartbeat(id, claim, later), false);
+    store.update(blocker.id, { status: 'done' });
+    const resumed = store.resumeHeld(id, claim, later);
+    assert.ok(resumed);
+    assert.deepEqual([resumed.status, resumed.heldFrom, resumed.queuedAt], ['verify', 'verify', null]);
+    assert.deepEqual([resumed.attemptCount, resumed.reviewScore, resumed.pullRequestNumber],
+      [before.attemptCount, before.reviewScore, before.pullRequestNumber]);
+  } finally {
+    close();
+  }
+});
+
 test('a task stored before needsInput existed reads as null from GET /tasks/:id', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'board-'));
   const path = join(dir, 'board.db');

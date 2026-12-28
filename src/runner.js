@@ -370,6 +370,8 @@ export function createRunner(store, {
       model: model ?? null, effort: effort ?? null, family: familyOf(model),
       startedAt: nowIso(), endedAt: null, exitCode: null, signal: null, logPath, briefPath, stepIndex: null,
     });
+    // A failed spawn is a recorded attempt too. Let the normal retry cap handle it.
+    if (task.heldFrom === task.status) store.clearHeld(task.id);
     // Step records: a Coder starts the step its card is in (1 on a fresh claim, 3 on a rework round).
     openStep(runId, kind === 'coder' ? STEP_OF[task.status] ?? 1 : kind === 'verifier' ? 4 : 5);
     const drained = new Promise((resolve) => stamper.once('close', resolve));
@@ -455,7 +457,7 @@ export function createRunner(store, {
     const promoted = heldPromoted(found);
     const from = promoted ? found.heldFrom : found.status === 'todo' && !found.needsInput && found.heldFrom;
     if (promoted || (from && existsSync(worktreeOf(profile.path, taskId).dir) && (from !== 'pr' || found.pullRequestNumber))) {
-      const task = promoted ? store.clearHeld(taskId) : store.resumeHeld(taskId, { agentId });
+      const task = promoted ? found : store.resumeHeld(taskId, { agentId });
       if (!task || task.queuedAt) return task;
       if (from === 'pr') return review(taskId, expectedReview);
       if (from === 'verify') return verify(taskId);
@@ -1076,8 +1078,9 @@ export function createRunner(store, {
 
   const dueGroups = tasks => [
     ['review', tasks.filter(t => t.status === 'pr' && !t.queuedAt && !t.heldFrom && t.pullRequestNumber && !activeRunOf(t.id) && reviewMayRun(t))],
-    ['verify', tasks.filter(t => t.status === 'verify' && (verifyDue(t) || verifyRetryDue(t)))],
-    ['rework', tasks.filter(t => (t.status === 'implement' && reworkDue(t)) || (CODING_STATES.includes(t.status) && resumeAuto(t)) || heldPromoted(t))],
+    ['verify', tasks.filter(t => t.status === 'verify' && (verifyDue(t) || verifyRetryDue(t) || heldPromoted(t)))],
+    ['rework', tasks.filter(t => (t.status === 'implement' && reworkDue(t)) || (CODING_STATES.includes(t.status) && resumeAuto(t))
+      || (t.status !== 'verify' && heldPromoted(t)))],
   ];
   const priorityOrder = (a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority);
   const previewDrain = () => {
