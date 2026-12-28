@@ -321,7 +321,6 @@ export function openStore(path) {
       if (task.status === 'todo' || task.status === 'done' || task.status === 'pr') continue;
       unqueue(task, now);
       task.status = 'todo';
-      task.heldFrom = null;
       task.claimedBy = task.claimedAt = task.leaseUntil = null;
       task.statusHistory.push({ status: 'todo', at: new Date(now).toISOString() });
       save(task);
@@ -562,7 +561,7 @@ export function openStore(path) {
       return save(task);
     },
 
-    // Consume the resume marker when the Runner starts the held step.
+    // Consume the resume marker when the Runner records an attempt at the held step.
     clearHeld(id) {
       const task = get(id);
       if (!task?.heldFrom || task.status !== task.heldFrom || task.queuedAt) return;

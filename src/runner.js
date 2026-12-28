@@ -370,7 +370,8 @@ export function createRunner(store, {
       model: model ?? null, effort: effort ?? null, family: familyOf(model),
       startedAt: nowIso(), endedAt: null, exitCode: null, signal: null, logPath, briefPath, stepIndex: null,
     });
-    if (child.pid && task.heldFrom === task.status) store.clearHeld(task.id);
+    // A failed spawn is a recorded attempt too. Let the normal retry cap handle it.
+    if (task.heldFrom === task.status) store.clearHeld(task.id);
     // Step records: a Coder starts the step its card is in (1 on a fresh claim, 3 on a rework round).
     openStep(runId, kind === 'coder' ? STEP_OF[task.status] ?? 1 : kind === 'verifier' ? 4 : 5);
     const drained = new Promise((resolve) => stamper.once('close', resolve));

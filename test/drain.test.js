@@ -68,7 +68,7 @@ async function board({ probes = { load: () => 1, freeDiskGb: () => 500, heavyLoc
     return { status: res.status, body: res.status === 204 ? null : await res.json() };
   };
   const stopAll = () => store.listRuns().filter((r) => r.status === 'running').forEach((r) => runner.stop(r.taskId, { force: true }));
-  return { store, runner, scheduler, call, stopAll, base };
+  return { store, runner, scheduler, call, stopAll, base, bin };
 }
 
 // ---------- claim conditions ----------
@@ -1320,6 +1320,38 @@ else if (brief.includes('# Verifier brief')) {`);
   assert.equal(resumed.heldFrom, null);
   assert.equal(store.get(id).status, 'done');
   assert.equal(store.get(id).attemptCount, held.attemptCount);
+});
+
+test('Drain respects maxAttempts when an answered reviewer HOLD cannot spawn', async () => {
+  const fake = FLOW.replace("ct('merge', '0')", "ct('needs-input', 'Which option?')");
+  const { store, runner, bin } = await board({ fake });
+  const maxAttempts = 2;
+  updateConditions(store, { maxAttempts });
+  store.updateSettings({ limits: { pr: 1 } });
+  const { id } = store.create({ title: 'Resume review', repository: 'org/app', status: 'pr', pullRequestNumber: 12 });
+  const settle = async (run) => {
+    for (let i = 0; i < 200 && store.getRun(run.id).status === 'running'; i++) await sleep(25);
+    return store.getRun(run.id);
+  };
+  const initial = await settle(runner.review(id));
+  assert.equal(initial.status, 'exited');
+  assert.equal(store.get(id).heldFrom, 'pr');
+
+  const blocker = store.create({ title: 'Occupied PR slot', status: 'pr' });
+  store.update(id, { description: 'Use the first option.' });
+  assert.ok(runner.run(id).queuedAt);
+  store.update(blocker.id, { status: 'done' });
+  rmSync(bin);
+
+  for (let i = 0; i < maxAttempts; i++) {
+    runner.drain();
+    const [run] = store.listActiveRuns();
+    assert.equal(run?.kind, 'reviewer');
+    assert.equal(run.pid, null);
+    assert.equal((await settle(run)).status, 'failed');
+  }
+  runner.drain();
+  assert.equal(store.listRuns(id).length, 1 + maxAttempts);
 });
 
 test('Drain reviews a persisted PR card with a stale verify resume marker', async () => {
