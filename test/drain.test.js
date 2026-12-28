@@ -1322,6 +1322,36 @@ else if (brief.includes('# Verifier brief')) {`);
   assert.equal(store.get(id).attemptCount, held.attemptCount);
 });
 
+test('Drain resumes a promoted reviewer HOLD while Coders are at maxParallel', async () => {
+  const fake = FLOW.replace("ct('merge', '0')", "ct('needs-input', 'Which option?')")
+    .replace("else { ct('advance'); ct('advance'); ct('verify'); }", 'else setInterval(() => {}, 1000);');
+  const { store, runner, stopAll } = await board({ fake });
+  updateConditions(store, { maxParallel: 1 });
+  store.updateSettings({ limits: { pr: 1 } });
+  const { id } = store.create({ title: 'Resume review', repository: 'org/app', status: 'pr', pullRequestNumber: 12 });
+  try {
+    const initial = runner.review(id);
+    for (let i = 0; i < 200 && store.getRun(initial.id).status === 'running'; i++) await sleep(25);
+    assert.equal(store.getRun(initial.id).status, 'exited');
+    const blocker = store.create({ title: 'Occupied PR slot', status: 'pr' });
+    store.update(id, { description: 'Use the first option.' });
+    assert.ok(runner.run(id).queuedAt);
+    const coder = store.create({ title: 'Coding', repository: 'org/app' });
+    assert.deepEqual(runner.drain().started, [coder.id]);
+
+    store.update(blocker.id, { status: 'done' });
+    store.promoteQueue();
+    assert.equal(store.get(id).heldFrom, 'pr');
+    const { plan } = runner.previewDrain();
+    const result = runner.drain();
+    assert.deepEqual(result.reviews, [id]);
+    assert.deepEqual(plan.map(({ id, action }) => [id, action]), [[id, 'review']]);
+    assert.ok(store.listActiveRuns().some(run => run.taskId === coder.id && run.kind === 'coder'));
+  } finally {
+    stopAll();
+  }
+});
+
 test('Drain respects maxAttempts when an answered reviewer HOLD cannot spawn', async () => {
   const fake = FLOW.replace("ct('merge', '0')", "ct('needs-input', 'Which option?')");
   const { store, runner, bin } = await board({ fake });
