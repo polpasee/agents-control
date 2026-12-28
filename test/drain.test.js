@@ -1352,6 +1352,42 @@ test('Drain resumes a promoted reviewer HOLD while Coders are at maxParallel', a
   }
 });
 
+test('Drain resumes answered Verifier and reviewer HOLDs from Todo while coding is full', async () => {
+  for (const [step, kind] of [['verify', 'verifier'], ['pr', 'reviewer']]) {
+    const fake = FLOW.replace(step === 'pr' ? "ct('merge', '0')" : "ct('verdict', '9', 'fine'); ct('pr', '12', 'flow');",
+      step === 'pr' ? "ct('needs-input', 'Which option?')" : "ct('verdict', '1', 'Which option?');");
+    const { store, runner, stopAll, bin } = await board({ fake });
+    updateConditions(store, { maxParallel: 1, maxRounds: 1 });
+    store.updateSettings({ limits: { coding: 1 } });
+    const { id } = store.create({ title: 'Resume held step', repository: 'org/app' });
+    try {
+      const settle = async (run) => {
+        assert.ok(run?.id);
+        for (let i = 0; i < 200 && store.listActiveRuns().length; i++) await sleep(25);
+        const settled = store.getRun(run.id);
+        assert.equal(settled.status, 'exited', `${step} ${settled.kind}: ${settled.error}`);
+      };
+      await settle(runner.run(id));
+      await settle(runner.verify(id));
+      if (step === 'pr') {
+        await settle(runner.review(id));
+      }
+      writeFileSync(bin, FAKE);
+      store.update(id, { description: 'Use the first option.' });
+      assert.deepEqual([store.get(id).status, store.get(id).heldFrom], ['todo', step]);
+      const coding = store.create({ title: 'Occupy coding slot', repository: 'org/app' }).id;
+      assert.ok(runner.run(coding)?.id);
+      const next = store.create({ title: 'New coding work', repository: 'org/app' }).id;
+      assert.deepEqual(runner.previewDrain().plan.map(({ id, role }) => [id, role]), [[id, step === 'pr' ? 'review' : 'verify']]);
+      assert.deepEqual(runner.drain().started, [id], step);
+      assert.equal(store.listActiveRuns().find((run) => run.taskId === id)?.kind, kind);
+      assert.equal(store.get(next).status, 'todo');
+    } finally {
+      stopAll();
+    }
+  }
+});
+
 test('Drain respects maxAttempts when an answered reviewer HOLD cannot spawn', async () => {
   const fake = FLOW.replace("ct('merge', '0')", "ct('needs-input', 'Which option?')");
   const { store, runner, bin } = await board({ fake });
