@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createServer } from '../server.js';
 import { openStore, ValidationError } from '../src/store.js';
 import { createRunner, reviewerPlan } from '../src/runner.js';
@@ -42,7 +43,7 @@ else if (brief.includes('# Verifier brief')) { ct('verdict', '9', 'fine'); ct('p
 else { ct('advance'); ct('advance'); ct('verify'); }
 `;
 
-async function board({ probes = { load: () => 1, freeDiskGb: () => 500, heavyLockAlert: () => null }, usage = stubUsage(), fake = FAKE, env = process.env } = {}) {
+async function board({ probes = { load: () => 1, freeDiskGb: () => 500, heavyLockAlert: () => null }, usage = stubUsage(), fake = FAKE, env = process.env, storePath = ':memory:' } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'drain-')));
   dirs.push(dir);
   const bin = join(dir, 'fake-sleeper.mjs');
@@ -51,7 +52,7 @@ async function board({ probes = { load: () => 1, freeDiskGb: () => 500, heavyLoc
   const repo = join(dir, 'repo');
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: repo });
-  const store = openStore(':memory:');
+  const store = openStore(storePath);
   store.updateSettings({ repositories: { 'org/app': { path: repo } } });
   process.env.CT_BIN = join(import.meta.dirname, '..', 'bin', 'ct');
   let port;
@@ -1279,6 +1280,66 @@ test('an answered HOLD resumes queued while the conditions do not pass', async (
   host.load = 1;
   runner.tick();
   assert.equal(a.queued(), false);
+});
+
+test('Drain starts the reviewer after a queued verify resume and rework', async () => {
+  const fake = FLOW.replace("else if (brief.includes('# Verifier brief')) {", `
+else if (brief.includes('# Verifier brief') && brief.includes('**Round:** 1 of')) ct('verdict', '1', 'revise');
+else if (brief.includes('# Verifier brief')) {`);
+  const { store, runner } = await board({ fake });
+  store.updateSettings({ limits: { verify: 1, pr: 1 } });
+  const { id } = store.create({ title: 'Resume verification', repository: 'org/app' });
+  const settle = async () => {
+    for (let i = 0; i < 200 && store.listActiveRuns().length; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(store.listActiveRuns().length, 0);
+    assert.equal(store.listRuns(id)[0].status, 'exited');
+  };
+  assert.deepEqual(runner.drain().started, [id]);
+  await settle();
+  const held = store.update(id, { reviewScore: 7, pullRequestNumber: 12 });
+  store.needsInput(id, { agentId: held.claimedBy, question: 'Which option?' });
+  const blocker = store.create({ title: 'Occupied slot', status: 'verify' });
+  store.update(id, { description: 'Use the first option.' });
+  const queued = runner.run(id);
+  assert.ok(queued.queuedAt);
+  assert.deepEqual([queued.status, queued.heldFrom, queued.attemptCount, queued.reviewScore, queued.pullRequestNumber],
+    ['verify', 'verify', held.attemptCount, 7, 12]);
+  store.update(blocker.id, { status: 'done' });
+  assert.deepEqual(runner.drain().verifies, [id]);
+  assert.equal(store.listActiveRuns().length, 1);
+  const resumed = store.get(id);
+  await settle();
+  assert.equal(store.get(id).status, 'implement');
+  assert.deepEqual(runner.drain().reworks, [id]);
+  await settle();
+  assert.deepEqual(runner.drain().verifies, [id]);
+  await settle();
+  assert.equal(store.get(id).status, 'pr');
+  assert.deepEqual(runner.drain().reviews, [id]);
+  await settle();
+  assert.equal(resumed.heldFrom, null);
+  assert.equal(store.get(id).status, 'done');
+  assert.equal(store.get(id).attemptCount, held.attemptCount);
+});
+
+test('Drain reviews a persisted PR card with a stale verify resume marker', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drain-legacy-'));
+  dirs.push(dir);
+  const storePath = join(dir, 'board.db');
+  const { store, runner, stopAll } = await board({ storePath });
+  const task = store.create({ title: 'Legacy resume', repository: 'org/app', status: 'pr', pullRequestNumber: 12 });
+  const db = new DatabaseSync(storePath);
+  db.prepare('UPDATE tasks SET data = ? WHERE id = ?').run(JSON.stringify({ ...task, heldFrom: 'verify' }), task.id);
+  db.close();
+  try {
+    assert.equal(store.get(task.id).heldFrom, null);
+    assert.deepEqual(runner.previewDrain().plan.map(({ id, action }) => [id, action]), [[task.id, 'review']]);
+    assert.deepEqual(runner.drain().reviews, [task.id]);
+    assert.deepEqual(runner.drain().reviews, []);
+    assert.equal(store.listRuns(task.id).length, 1);
+  } finally {
+    stopAll();
+  }
 });
 
 test('pr reads the quota of the model that reviews: a non-Claude prModel is reviewed by Opus', async () => {
