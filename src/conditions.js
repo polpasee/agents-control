@@ -153,7 +153,8 @@ export function evaluateStep({ task, kind, family, conditions: c, activeRuns, lo
 }
 
 // Which todo card Drain may start now, and why the others may not. Pure: every input is passed in.
-// blockers stop new claims; a runnable held review or verify uses its own agent limits instead of MAX-PARALLEL and CODING-FULL.
+// Drain reports blockers for new claims even when a held review or verify can resume. Start reports blockers for its one card.
+// Held reviews and verifies use their own agent limits instead of the Coder's MAX-PARALLEL and CODING-FULL.
 // skipped lists each todo card passed over and why.
 // lastRunOf(taskId) = the card's newest Coder run or null: a card whose last run failed or was stopped is left to the
 // owner (LAST-RUN-FAILED; the card's Run button still starts it), so Drain never retries a failing card every tick. The one
@@ -183,7 +184,8 @@ export function evaluateClaim({ tasks, repositories, conditions: c, activeRuns, 
   // The board's queue limit (Settings → queueLimit): store.book() refuses a claim once this many cards are queued in all states.
   const queuedAll = tasks.filter((t) => t.queuedAt && !t.deletedAt).length;
   if (queueLimit && queuedAll >= queueLimit) blockers.push({ reason: 'QUEUE-FULL', value: queuedAll, limit: queueLimit });
-  blockers.push(...hostBlockers(c, load, freeDiskGb));
+  const host = hostBlockers(c, load, freeDiskGb);
+  blockers.push(...host);
   const resumeBlockers = blockers.filter((b) => b.reason !== 'MAX-PARALLEL' && b.reason !== 'CODING-FULL');
 
   const todo = tasks.filter((t) => t.status === 'todo' && !t.deletedAt).sort((a, b) =>
@@ -191,10 +193,13 @@ export function evaluateClaim({ tasks, repositories, conditions: c, activeRuns, 
   const skipped = [];
   const minPriorityRank = PRIORITIES.indexOf(c.minPriority);
   let candidate = null;
+  let reportedBlockers = blockers;
   for (const t of todo) {
     const group = familyOf(t.codingModel);
     const last = lastRunOf(t.id);
     const step = heldStep(t);
+    const cardBlockers = step ? resumeBlockers : blockers;
+    if (!drain && step) reportedBlockers = cardBlockers;
     let reason = null;
     if (t.needsInput || onHold(t)) reason = { reason: 'HOLD' };
     else if (activeRuns.some((r) => r.taskId === t.id)) reason = { reason: 'AGENT-ACTIVE' };
@@ -204,10 +209,11 @@ export function evaluateClaim({ tasks, repositories, conditions: c, activeRuns, 
     else if (c.repositories && !c.repositories.includes(t.repository)) reason = { reason: 'REPO-NOT-ALLOWED', repository: t.repository };
     else if (minPriorityRank >= 0 && PRIORITIES.indexOf(t.priority) > minPriorityRank) reason = { reason: 'BELOW-MIN-PRIORITY', value: t.priority, limit: c.minPriority };
     else if (!supported.includes(group)) reason = { reason: 'UNSUPPORTED-MODEL', family: group };
-    else if (step) reason = evaluateStep({ task: t, ...step, conditions: c, activeRuns, usage, load, freeDiskGb, authKeyMissing, now });
-    else reason = familyReason({ group, critical: t.priority === 'critical', last, conditions: c, activeRuns, usage, authKeyMissing, now });
+    else if (!step) reason = familyReason({ group, critical: t.priority === 'critical', last, conditions: c, activeRuns, usage, authKeyMissing, now });
+    // The host reasons are already in cardBlockers.
+    else if (!host.length) reason = evaluateStep({ task: t, ...step, conditions: c, activeRuns, usage, load, freeDiskGb, authKeyMissing, now });
     if (reason) skipped.push({ id: t.id, title: t.title, ...reason });
-    else if (!candidate && !(step ? resumeBlockers : blockers).length) candidate = { id: t.id, title: t.title };
+    else if (!candidate && !cardBlockers.length) candidate = { id: t.id, title: t.title };
   }
-  return { candidate, blockers: candidate ? [] : blockers, skipped, todo: todo.length };
+  return { candidate, blockers: reportedBlockers, skipped, todo: todo.length };
 }

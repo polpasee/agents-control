@@ -1357,7 +1357,7 @@ test('Drain resumes answered Verifier and reviewer HOLDs from Todo while coding 
     const fake = FLOW.replace(step === 'pr' ? "ct('merge', '0')" : "ct('verdict', '9', 'fine'); ct('pr', '12', 'flow');",
       step === 'pr' ? "ct('needs-input', 'Which option?')" : "ct('verdict', '1', 'Which option?');");
     const { store, runner, stopAll, bin } = await board({ fake });
-    updateConditions(store, { maxParallel: 1, maxRounds: 1 });
+    updateConditions(store, { maxParallel: 1, maxRounds: 1, claimBudget: 2 });
     store.updateSettings({ limits: { coding: 1 } });
     const { id } = store.create({ title: 'Resume held step', repository: 'org/app' });
     try {
@@ -1375,16 +1375,75 @@ test('Drain resumes answered Verifier and reviewer HOLDs from Todo while coding 
       writeFileSync(bin, FAKE);
       store.update(id, { description: 'Use the first option.' });
       assert.deepEqual([store.get(id).status, store.get(id).heldFrom], ['todo', step]);
-      const coding = store.create({ title: 'Occupy coding slot', repository: 'org/app' }).id;
-      assert.ok(runner.run(coding)?.id);
       const next = store.create({ title: 'New coding work', repository: 'org/app' }).id;
-      assert.deepEqual(runner.previewDrain().plan.map(({ id, role }) => [id, role]), [[id, step === 'pr' ? 'review' : 'verify']]);
+      const role = step === 'pr' ? 'review' : 'verify';
+      assert.deepEqual(runner.previewDrain().plan.map(({ id, role }) => [id, role]), [[id, role], [next, 'coding']]);
+      const coding = store.create({ title: 'Occupy coding slot', repository: 'org/app' }).id;
+      assert.equal(runner.run(coding)?.family, 'claude');
+
+      updateConditions(store, { familyCaps: { claude: 1 } });
+      const capped = runner.drain();
+      assert.deepEqual(capped.started, []);
+      assert.deepEqual(capped.skipped.find((s) => s.id === id),
+        { id, title: 'Resume held step', reason: 'FAMILY-CAP', family: 'claude', value: 1, limit: 1 });
+      assert.equal(store.get(id).status, 'todo');
+      assert.ok(!store.get(id).queuedAt);
+      assert.equal(readConditions(store).claimBudget, 2);
+      updateConditions(store, { familyCaps: { claude: null } });
+
+      const preview = runner.previewDrain();
+      assert.deepEqual(preview.plan.map(({ id, role }) => [id, role]), [[id, role]]);
+      assert.deepEqual(preview.blockers.map((b) => b.reason), ['MAX-PARALLEL', 'CODING-FULL']);
+      assert.deepEqual(runner.status().claim.blockers, preview.blockers);
       assert.deepEqual(runner.drain().started, [id], step);
       assert.equal(store.listActiveRuns().find((run) => run.taskId === id)?.kind, kind);
       assert.equal(store.get(next).status, 'todo');
     } finally {
       stopAll();
     }
+  }
+});
+
+test('Start reports only blockers for an answered reviewer HOLD and can override QUEUE-HOLD', async () => {
+  const host = { load: 1, disk: 500 };
+  const fake = FLOW.replace("ct('merge', '0')", "ct('needs-input', 'Which option?')");
+  const { store, runner, call, stopAll, bin } = await board({ fake, probes: hostProbes(host) });
+  try {
+    const { id } = store.create({ title: 'Resume review', repository: 'org/app', status: 'pr', pullRequestNumber: 12 });
+    const review = runner.review(id);
+    assert.ok(review?.id);
+    for (let i = 0; i < 200 && store.getRun(review.id).status === 'running'; i++) await sleep(25);
+    assert.equal(store.getRun(review.id).status, 'exited');
+    assert.equal(store.get(id).heldFrom, 'pr');
+    store.update(id, { description: 'Use the first option.' });
+    writeFileSync(bin, FAKE);
+
+    store.updateSettings({ limits: { verify: 1 } });
+    cardInImplement(store, 'Occupy verify slot').advance();
+    assert.ok(cardInImplement(store, 'Queue for verify').advance().queuedAt);
+    store.updateSettings({ limits: { coding: 1 } });
+    updateConditions(store, { maxParallel: 1, queueHold: 0 });
+    const coding = store.create({ title: 'Occupy coding slot', repository: 'org/app' }).id;
+    assert.ok(runner.run(coding)?.id);
+
+    const start = (body) => call('POST', `/tasks/${id}/start`, body);
+    const denied = await start({});
+    assert.equal(denied.status, 409);
+    assert.deepEqual([denied.body.blockers.map((b) => b.reason), denied.body.skipped], [['QUEUE-HOLD'], []]);
+    assert.equal(isQueueHoldOnly(denied.body, id), true);
+
+    host.load = 99;
+    host.disk = 1;
+    const hostBlocked = await start({ overrideHold: true });
+    assert.equal(hostBlocked.status, 409);
+    assert.deepEqual([hostBlocked.body.blockers.map((b) => b.reason), hostBlocked.body.skipped], [['LOAD-HIGH', 'DISK-LOW'], []]);
+    host.load = 1;
+    host.disk = 500;
+
+    assert.equal((await start({ overrideHold: true })).status, 201);
+    assert.equal(store.listActiveRuns().find((run) => run.taskId === id)?.kind, 'reviewer');
+  } finally {
+    stopAll();
   }
 });
 
