@@ -450,13 +450,20 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         if (!runner) return send(res, 501, { error: 'runner is not enabled' });
         // The JSON content-type gate: a cross-origin page cannot send it without a preflight.
         const body = await readJson(req);
-        const requested = sub === 'run' && store.get(id);
+        let requested = sub === 'run' && store.get(id);
         if (requested) checkExpected(requested, body?.expected);
-        const retry = !!requested && requested.status === 'todo';
-        if (requested && !retry) {
-          const blockers = runner.evaluate([], { drain: false }).blockers;
+        if (requested && requested.status !== 'todo') {
+          let blockers = runner.runBlockers(requested);
+          const refresh = runner.refreshRunQuota(blockers);
+          if (refresh) {
+            await refresh;
+            requested = store.get(id);
+            checkExpected(requested, body?.expected);
+            blockers = requested && requested.status !== 'todo' ? runner.runBlockers(requested) : [];
+          }
           if (blockers.length) return send(res, 409, { error: blockers.map(b => b.reason).join(', '), blockers });
         }
+        const retry = !!requested && requested.status === 'todo';
         if (sub === 'start' || retry) {
           if (body?.overrideHold !== undefined && typeof body.overrideHold !== 'boolean') {
             throw new ValidationError('overrideHold must be true or false');

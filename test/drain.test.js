@@ -1480,6 +1480,57 @@ test('Start reports only blockers for an answered reviewer HOLD and can override
   }
 });
 
+for (const [state, kind] of [['pr', 'reviewer'], ['verify', 'verifier']]) {
+  test(`POST /run checks capacity and refreshes stale quota for a promoted ${kind} HOLD`, async () => {
+    let cards = freshCards();
+    const usage = { ...stubUsage(), get: () => ({ cards }), async refresh() {
+      await sleep(1);
+      this.refreshes += 1;
+      cards = freshCards();
+    } };
+    const { store, runner, call, stopAll } = await board({ usage });
+    updateConditions(store, { maxParallel: 1 });
+    store.updateSettings({ limits: { [state]: 1 } });
+    const task = cardInImplement(store, 'Resume held step', { pullRequestNumber: 12 });
+    task.advance();
+    const reviewer = { id: 'initial-review', taskId: task.id, agentId: 'reviewer:initial', kind: 'reviewer', status: 'running', startedAt: new Date().toISOString() };
+    if (state === 'pr') {
+      task.advance();
+      store.saveRun(reviewer);
+    }
+    const held = store.needsInput(task.id, { agentId: state === 'pr' ? reviewer.agentId : task.agentId, question: 'Which option?' });
+    assert.equal(held.heldFrom, state);
+    if (state === 'pr') store.saveRun({ ...reviewer, status: 'exited' });
+    const blocker = store.create({ title: 'Occupied slot', status: state });
+    store.update(task.id, { description: 'Use the first option.' });
+    assert.ok(store.resumeHeld(task.id, { agentId: task.agentId }).queuedAt);
+    const coder = store.create({ title: 'Coding', repository: 'org/app' });
+    try {
+      store.update(blocker.id, { status: 'done' });
+      store.promoteQueue();
+      assert.deepEqual([store.get(task.id).heldFrom, task.queued()], [state, false]);
+      const run = () => call('POST', `/tasks/${task.id}/run`, {});
+      const occupied = { ...reviewer, id: 'occupied-step', taskId: blocker.id, agentId: 'agent:occupied', kind };
+      store.saveRun(occupied);
+      const denied = await run();
+      assert.equal(denied.status, 409);
+      assert.deepEqual(denied.body.blockers.map((b) => b.reason), ['MAX-PARALLEL']);
+      assert.equal(usage.refreshes, 0);
+      store.saveRun({ ...occupied, status: 'exited' });
+
+      assert.equal(runner.run(coder.id).kind, 'coder');
+      const readAt = new Date(Date.now() - 60 * 60_000).toISOString();
+      cards = cards.map((card) => ({ ...card, readAt }));
+      const result = await run();
+      assert.equal(result.status, 201, JSON.stringify(result.body));
+      assert.equal(result.body.kind, kind);
+      assert.equal(usage.refreshes, 1);
+    } finally {
+      stopAll();
+    }
+  });
+}
+
 test('Drain respects maxAttempts when an answered reviewer HOLD cannot spawn', async () => {
   const fake = FLOW.replace("ct('merge', '0')", "ct('needs-input', 'Which option?')");
   const { store, runner, bin } = await board({ fake });
