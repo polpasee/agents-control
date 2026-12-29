@@ -17,7 +17,7 @@ test('interval label drops zero seconds and zero minutes', () => {
   assert.equal(fmtEvery(5400), '1h 30m');
 });
 
-function renderTimers(load, maxLoad, enabled = true, tasks = []) {
+function renderTimers(load, maxLoad, enabled = true, tasks = [], tasksLoaded = true) {
   const box = {};
   const checkup = {};
   const scheduler = {
@@ -26,7 +26,7 @@ function renderTimers(load, maxLoad, enabled = true, tasks = []) {
   };
   runInNewContext(`${render}\nrenderRunner();`, {
     runnerState: { scheduler, runner: { enabled, running: 1, load, maxLoad }, fetchedAt: Date.now() },
-    tasks,
+    tasks, tasksLoaded,
     drainButton: 'button[data-job="drain"]',
     document: { activeElement: null },
     $: (selector) => (selector === '#cr-timers' ? box : checkup),
@@ -123,6 +123,64 @@ test('Control Room shows an empty Task ring when total is 0 or no task is active
   assert.match(queuedOnly, /<span>Task<small>Total 2<\/small><\/span>/);
 });
 
+test('Task ring shows a dash until tasks have loaded', () => {
+  const donut = renderTimers(4, 10, true, [], false).match(/<div class="cr-timer" data-job="task"[\s\S]*?<\/div>/)?.[0];
+  assert.ok(donut);
+  assert.equal(donut.includes('class="arc"'), false);
+  assert.match(donut, /title="Tasks not loaded yet"/);
+  assert.match(donut, /<text[^>]*>—<\/text>/);
+  assert.match(donut, /<span>Task<small>Total —<\/small><\/span>/);
+});
+
+for (const view of ['setting', 'performance']) {
+  test(`refreshView on ${view} loads tasks and keeps the Task ring current`, async () => {
+    const elements = {};
+    const requests = [];
+    let board = [
+      ...['explore', 'plan', 'implement', 'verify', 'todo', 'todo'].map((status) => ({ status, queuedAt: null })),
+      { status: 'pr', queuedAt: '2026-01-01T00:00:00Z' },
+      { status: 'done', queuedAt: null },
+    ];
+    const noop = () => {};
+    const context = {
+      tasks: [], tasksLoaded: false, usageData: null, refreshId: 1, perfRange: 'all', perfData: null, prsData: null,
+      meta: { runnerEnabled: true }, currentView: () => view,
+      settingsForm: { inert: false }, dirtyNotice: { hidden: true }, settingsReload: false, settingsUnavailable: false,
+      renderUsage: noop, renderKpis: noop, renderTrends: noop, renderChart: noop, renderPrsChart: noop, renderPerfTable: noop,
+      document: { activeElement: null },
+      $: (selector) => (elements[selector] ??= { addEventListener: noop }),
+      esc: (text) => text, fmtDur: (ms) => `${ms / 1000}s`, fmtEvery: (sec) => `${sec}s`,
+      api: async (method, path) => {
+        requests.push(`${method} ${path}`);
+        return path === '/tasks' ? board : {};
+      },
+    };
+    // runnerState is declared inside the sliced source, so it is set from there.
+    const { refreshView, renderRunner } = runInNewContext(`${app.slice(app.indexOf('async function refreshView('), app.indexOf('\nasync function initialize()'))}
+      runnerState = { scheduler: { now: '2026-01-01T00:00:00Z', jobs: { checkup: { intervalSec: 600 }, drain: { intervalSec: 60 } } },
+        runner: { enabled: false }, fetchedAt: Date.now() };
+      ({ refreshView, renderRunner })`, context);
+    const ring = () => elements['#cr-timers'].innerHTML.match(/data-job="task"[\s\S]*?<\/div>/)[0];
+
+    renderRunner();
+    assert.match(ring(), /<text[^>]*>—<\/text>/);
+    await refreshView(1);
+    assert.match(ring(), /title="4 active of 7 open tasks"/);
+    assert.match(ring(), /<text[^>]*>4<\/text>[\s\S]*Total 7</);
+    assert.equal(requests.filter((r) => r === 'GET /tasks').length, 1);
+
+    board = board.slice(1);
+    await refreshView(1);
+    assert.match(ring(), /title="3 active of 6 open tasks"/);
+
+    // A response for a refresh that has been replaced is dropped.
+    board = [];
+    await refreshView(0);
+    assert.match(ring(), /title="3 active of 6 open tasks"/);
+    assert.equal(context.tasks.length, 7);
+  });
+}
+
 test('only Drain is a button and advertises the action and dialog', () => {
   const html = renderTimers(7.42, 10);
   assert.match(html, /<button type="button" aria-haspopup="dialog" class="cr-timer" data-job="drain"/);
@@ -144,7 +202,7 @@ test('Check-up card shows the scheduler job and the quota stop limit', () => {
     runnerState: { scheduler, runner: { enabled: true, running: 2, paused: 1, codingRunning: 3, load: 10.44, freeDiskGb: 25.14 },
       conditions: { quotaStopPercent: 95, order: 'priority', minPriority: null, repositories: null, maxParallel: 4, maxLoad: 30, minFreeDiskGb: 5,
         quotaMaxPercent: null, familyCaps: { codex: 2 }, passScore: 8, maxRounds: 5, testWorkers: 6, mathThreads: 4, agentNice: 10 }, fetchedAt: 0 },
-    tasks: [],
+    tasks: [], tasksLoaded: true,
     Date: class extends Date { static now() { return 0; } },
     drainButton: 'button[data-job="drain"]', document: { activeElement: null },
     $: (selector) => (selector === '#cr-timers' ? {} : checkup), esc: (t) => t, fmtDur: (ms) => `${ms / 1000}s`, fmtEvery: (sec) => `${sec}s`,
@@ -196,7 +254,7 @@ function setupDrain(patch) {
       runner: { enabled: false, running: 0 },
       fetchedAt: 0,
     },
-    tasks: [],
+    tasks: [], tasksLoaded: true,
     Date: class extends Date { static now() { return 0; } },
     document: { activeElement: null },
     $: (selector) => elements[selector.slice(1)],
