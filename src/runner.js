@@ -1077,10 +1077,11 @@ export function createRunner(store, {
   };
 
   const dueGroups = tasks => [
-    ['review', tasks.filter(t => t.status === 'pr' && !t.queuedAt && !t.heldFrom && t.pullRequestNumber && !activeRunOf(t.id) && reviewMayRun(t))],
+    ['review', tasks.filter(t => t.status === 'pr' && t.pullRequestNumber && (heldPromoted(t)
+      || (!t.queuedAt && !t.heldFrom && !activeRunOf(t.id) && reviewMayRun(t))))],
     ['verify', tasks.filter(t => t.status === 'verify' && (verifyDue(t) || verifyRetryDue(t) || heldPromoted(t)))],
     ['rework', tasks.filter(t => (t.status === 'implement' && reworkDue(t)) || (CODING_STATES.includes(t.status) && resumeAuto(t))
-      || (t.status !== 'verify' && heldPromoted(t)))],
+      || (CODING_STATES.includes(t.status) && heldPromoted(t)))],
   ];
   const priorityOrder = (a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority);
   const previewDrain = () => {

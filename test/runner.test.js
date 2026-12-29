@@ -1264,10 +1264,10 @@ test('an answered reviewer HOLD whose pr state is full is claimed queued in pr, 
     const { status, body: queued } = await call('POST', `/tasks/${task.id}/run`, {});
     assert.equal(status, 201);
     assert.deepEqual([queued.status, !!queued.queuedAt, queued.heldFrom], ['pr', true, 'pr']);
-    assert.ok(!runner.drain().reworks.includes(task.id), 'still queued: no reviewer yet');
+    assert.ok(!runner.drain().reviews.includes(task.id), 'still queued: no reviewer yet');
 
     await call('PATCH', `/tasks/${blocker.id}`, { status: 'done' });
-    assert.ok(runner.drain().reworks.includes(task.id));
+    assert.ok(runner.drain().reviews.includes(task.id));
     const resumed = (await call('GET', `/tasks/${task.id}`)).body;
     assert.deepEqual([resumed.status, resumed.queuedAt, resumed.heldFrom], ['pr', null, null]);
     const r2 = (await call('GET', `/runs?taskId=${task.id}`)).body.find((r) => r.kind === 'reviewer' && r.id !== r1.id);
