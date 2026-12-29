@@ -454,7 +454,7 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
         if (requested) checkExpected(requested, body?.expected);
         const retry = !!requested && requested.status === 'todo';
         if (requested && !retry) {
-          const blockers = runner.evaluate([], { drain: false }).blockers;
+          const blockers = runner.runBlockers(requested);
           if (blockers.length) return send(res, 409, { error: blockers.map(b => b.reason).join(', '), blockers });
         }
         if (sub === 'start' || retry) {

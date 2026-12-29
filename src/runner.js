@@ -1055,6 +1055,14 @@ export function createRunner(store, {
     },
   });
 
+  const runBlockers = (task) => {
+    if (heldPromoted(task) && (task.heldFrom === 'pr' || task.heldFrom === 'verify')) {
+      const blocker = stepBlocked(task, task.heldFrom);
+      return blocker ? [blocker] : [];
+    }
+    return evaluate([], { drain: false }).blockers;
+  };
+
   // Fail closed: a todo card whose family has no fresh quota reading is not claimed. When one is missing or stale this starts
   // (or joins) a Token Checkup and returns its promise; null = every reading a todo card needs is fresh, or one was asked for lately.
   // Drain does not wait for it (its tick is sync): the card waits one tick. The dry-run and Start routes await it.
@@ -1218,7 +1226,7 @@ export function createRunner(store, {
   return {
     run, start, verify, verdict, finding, rework, review, lightGate, cleanup, sweep, stop, tick, drain, evaluate, refreshIfStale, onAdvance, onCompleteNoPr, advanceGate, reportMainRed, clearMainRed, mainRed: mainRedState,
     cleanDisk: diskClean && (() => maybeCleanDisk(Date.now(), { force: true })),
-    reviewTarget, merge, reconcile, previewDrain,
+    reviewTarget, merge, reconcile, previewDrain, runBlockers,
     pause: (taskId, runId) => setPaused(taskId, true, runId),
     resume: (taskId, runId) => setPaused(taskId, false, runId),
     status: (tasks = store.list()) => ({
