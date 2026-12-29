@@ -117,3 +117,124 @@ export function isQueueHoldOnly(data, taskId) {
   const skipped = (data?.skipped ?? []).filter((s) => s.id === taskId);
   return blockers.length > 0 && blockers.every((b) => b.reason === 'QUEUE-HOLD') && skipped.length === 0;
 }
+
+const FORCE_PRIORITIES = new Set(['critical', 'high']);
+const CODING_STATES = new Set(['explore', 'plan', 'implement']);
+const OVERLAP_EXEMPT = /^wiki\/(.+\/)?log\.md$/;
+const NON_FORCE_SKIP = new Set(['HOLD', 'AGENT-ACTIVE', 'NO-REPO-PROFILE', 'UNSUPPORTED-MODEL', 'AUTHMODE-NOENV']);
+const DRAIN_ONLY_BLOCKERS = new Set(['NO-NEW-CLAIMS', 'CLAIM-BUDGET']);
+
+function prOverlaps(a, b) {
+  if (a.bypassOverlap === true) return false;
+  if (!Array.isArray(a.prFiles) || !Array.isArray(b.prFiles)) return true;
+  const files = new Set(a.prFiles);
+  return b.prFiles.some((p) => files.has(p) && !OVERLAP_EXEMPT.test(p));
+}
+
+export function formatForceTooltip(reasons) {
+  const unique = [...new Set(reasons.filter(Boolean))];
+  const list = unique.length ? unique.join(', ') : 'queue/slot limits';
+  return `Force start — bypasses ${list} (all queue, slot, host, quota, cap & overlap limits for this step; exempt from quota stop)`;
+}
+
+// True when a Start 409 on a High/Critical card was caused only by bypassable limits.
+export function isForceableStartError(data, task) {
+  if (!task || !FORCE_PRIORITIES.has(task.priority) || onHold(task) || task.needsInput) return false;
+  const blockers = (data?.blockers ?? []).filter((b) => !DRAIN_ONLY_BLOCKERS.has(b.reason));
+  const skipped = (data?.skipped ?? []).filter((s) => s.id === task.id);
+  if (skipped.some((s) => NON_FORCE_SKIP.has(s.reason))) return false;
+  return blockers.length > 0 || skipped.length > 0;
+}
+
+// Returns { reasons, title } when the owner should see a Force start button for this card, else null.
+// Shown only for high/critical cards with no active agent, passing non-bypassable checks, when either:
+// (a) the card is queued (queuedAt), or (b) it is a todo or rework/resume coding card blocked by a limit.
+export function forceStartInfo(task, { run = null, tasks = [], settings = {}, runner = null, conditions = null, familyOf = () => 'claude' } = {}) {
+  if (!task || !FORCE_PRIORITIES.has(task.priority) || task.status === 'done') return null;
+  if (run && (run.status === 'running' || run.status === 'paused')) return null;
+  if (onHold(task) || task.needsInput) return null;
+  if (!task.repository || !settings?.repositories?.[task.repository]) return null;
+  if (task.status === 'pr' && (!task.pullRequestNumber || run?.pendingMerge)) return null;
+  if (task.status === 'todo' && task.heldFrom === 'pr' && run?.pendingMerge) return null;
+  const agentId = task.id ? `ct:${task.id.slice(0, 8)}` : null;
+  if (task.status !== 'todo' && task.status !== 'pr' && task.claimedBy && task.claimedBy !== agentId) return null;
+
+  const heldStep = task.status === 'todo' && (task.heldFrom === 'verify' || (task.heldFrom === 'pr' && task.pullRequestNumber)) ? task.heldFrom : null;
+  const targetState = heldStep ?? task.status;
+  const targetKind = targetState === 'verify' ? 'verifier' : targetState === 'pr' ? 'reviewer' : 'coder';
+  const model = targetKind === 'verifier' ? (task.verificationModel || '') : targetKind === 'reviewer' ? '' : (task.codingModel || '');
+  const family = targetKind === 'reviewer' ? 'claude' : familyOf(model);
+  const supported = runner?.supported ?? ['claude'];
+  if (!supported.includes(family)) return null;
+
+  const reasons = [];
+  const add = (r) => { if (r && !reasons.includes(r)) reasons.push(r); };
+  const limits = settings?.limits ?? {};
+  const activeInSlot = (slot) => tasks.filter((t) => !t.queuedAt && (slot === 'coding' ? CODING_STATES.has(t.status) : t.status === slot)).length;
+  const totalQueued = tasks.filter((t) => Boolean(t.queuedAt)).length;
+  const c = conditions ?? {};
+
+  const addFamilyAndHost = () => {
+    if (!runner) return;
+    if (c.maxLoad != null && runner.load > c.maxLoad) add('LOAD-HIGH');
+    if (c.minFreeDiskGb != null && runner.freeDiskGb < c.minFreeDiskGb) add('DISK-LOW');
+    const isCoder = targetKind === 'coder';
+    const parallelCount = isCoder ? (runner.codingRunning ?? 0) : ((runner.running ?? 0) + (runner.paused ?? 0) - (runner.codingRunning ?? 0));
+    if (c.maxParallel != null && parallelCount >= c.maxParallel) add('MAX-PARALLEL');
+    if (c.familyCaps?.[family] != null && (runner.runningByFamily?.[family] ?? 0) >= c.familyCaps[family]) add('FAMILY-CAP');
+    if (task.priority !== 'critical') {
+      const quotaOn = c.quotaMaxPercent != null || c.quotaDrainPercent != null;
+      const q = runner.quota?.find((x) => x.family === family);
+      const apiKey = q?.authMode === 'api-key' || settings?.authModes?.[family] === 'api-key';
+      if (quotaOn && !apiKey && (!q || q.state === 'unknown' || q.state === 'stale')) {
+        add(q?.state === 'stale' ? 'QUOTA-STALE' : 'QUOTA-UNKNOWN');
+      } else if (q && !apiKey && q.percent != null) {
+        if (c.quotaMaxPercent != null && q.percent >= c.quotaMaxPercent) add('QUOTA');
+        else if (c.quotaDrainPercent != null && q.percent > c.quotaDrainPercent) add('QUOTA-DRAIN');
+      }
+    }
+  };
+
+  if (task.queuedAt) {
+    const slot = CODING_STATES.has(task.status) ? 'coding' : task.status;
+    if (limits[slot] && activeInSlot(slot) >= limits[slot]) add(slot === 'coding' ? 'CODING-FULL' : `${slot.toUpperCase()}-FULL`);
+    if (task.status === 'pr' && tasks.some((o) => o.id !== task.id && o.status === 'pr' && !o.queuedAt && prOverlaps(task, o))) add('PR-OVERLAP');
+    addFamilyAndHost();
+    if (!reasons.length) add('QUEUED');
+    return { reasons, title: formatForceTooltip(reasons) };
+  }
+
+  if (task.status === 'todo') {
+    for (const b of runner?.claim?.blockers ?? []) {
+      if (DRAIN_ONLY_BLOCKERS.has(b.reason)) continue;
+      if (heldStep && (b.reason === 'MAX-PARALLEL' || b.reason === 'CODING-FULL')) continue;
+      add(b.reason);
+    }
+    if (!heldStep && limits.coding && activeInSlot('coding') >= limits.coding) add('CODING-FULL');
+    if (heldStep && limits[heldStep] && activeInSlot(heldStep) >= limits[heldStep]) add(`${heldStep.toUpperCase()}-FULL`);
+    if (heldStep === 'pr' && tasks.some((o) => o.id !== task.id && o.status === 'pr' && !o.queuedAt && prOverlaps(task, o))) add('PR-OVERLAP');
+    if (settings?.queueLimit && totalQueued >= settings.queueLimit) add('QUEUE-FULL');
+    if (c.queueHold != null) {
+      for (const s of ['explore', 'plan', 'implement', 'verify', 'pr']) {
+        if (tasks.filter((t) => t.status === s && t.queuedAt).length > c.queueHold) add('QUEUE-HOLD');
+      }
+    }
+    if (runner?.alerts?.some((a) => a.kind === 'MAIN-RED' && a.repository === task.repository && a.taskId !== task.id)) add('MAIN-RED');
+    if (c.repositories && !c.repositories.includes(task.repository)) add('REPO-NOT-ALLOWED');
+    if (c.minPriority && PRIORITY_ORDER[task.priority] > PRIORITY_ORDER[c.minPriority]) add('BELOW-MIN-PRIORITY');
+    addFamilyAndHost();
+    return reasons.length ? { reasons, title: formatForceTooltip(reasons) } : null;
+  }
+
+  if (CODING_STATES.has(task.status)) {
+    const ours = task.claimedBy === agentId;
+    const isRework = task.status === 'implement' && ours && ['verifier', 'reviewer'].includes(run?.kind) && run?.status === 'exited' && run?.verdict?.result === 'REWORK';
+    const isResume = ours && run && (!run.kind || run.kind === 'coder') && ['failed', 'stopped'].includes(run.status);
+    const isHeld = ours && task.heldFrom === task.status;
+    if (!isRework && !isResume && !isHeld) return null;
+    addFamilyAndHost();
+    return reasons.length ? { reasons, title: formatForceTooltip(reasons) } : null;
+  }
+
+  return null;
+}

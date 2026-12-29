@@ -5,7 +5,7 @@ import { createTopology3D, centreShift } from './topology3d.js';
 import { SPACE, PHASE, phaseOf, progressOf, skyShadows } from './topology-theme.js';
 import { optionsHtml, keepStoredOption } from './select-options.js';
 import { changes, settingsBaseline } from './edits.js';
-import { BOARD_COLUMNS, cardsOfColumn, cardTitleHtml, dialogTitleHtml, dropStatus, filterTasks, isQueueHoldOnly, onHold, queueBadge, activityLabel, reworkBadgeHtml, withReviewerFixes } from './board.js';
+import { BOARD_COLUMNS, cardsOfColumn, cardTitleHtml, dialogTitleHtml, dropStatus, filterTasks, forceStartInfo, formatForceTooltip, isForceableStartError, isQueueHoldOnly, onHold, queueBadge, activityLabel, reworkBadgeHtml, withReviewerFixes } from './board.js';
 import { fmtMinutes, fmtWholeDollars, formatPrTick, prsStacks, seriesColor, spendSummary } from './format.js';
 
 const COLUMNS = {
@@ -214,6 +214,8 @@ function agentControlsHtml(t) {
       parts.push(btn('run', `▶ Rework round ${(run.round ?? 1) + 1}`, `The Verifier scored ${run.verdict.score}/10; start the Coder's next round with its findings`, 'primary'));
     }
     if (t.status === 'pr' && !t.queuedAt && t.pullRequestNumber) parts.push(btn('review', '▶ Review & merge', 'Start the PR Review Agent (Step 5)', 'primary'));
+    const force = forceStartInfo(t, { run, tasks, settings, runner: runnerState?.runner, conditions: runnerState?.conditions, familyOf: (m) => (m ? quotaId(m) : 'claude') });
+    if (force) parts.push(btn('force-start', '⚡ Force start', force.title, 'warn'));
   }
   return parts.length ? `<div class="card-agent">${parts.join('')}</div>` : '';
 }
@@ -224,9 +226,16 @@ const reviewCancel = $('#review-cancel');
 reviewCancel.addEventListener('click', () => reviewDialog.close());
 reviewDialog.addEventListener('cancel', e => { if (reviewCancel.disabled) e.preventDefault(); });
 
-async function confirmReview(id) {
+async function confirmReview(id, { force = false } = {}) {
   const task = tasks.find(t => t.id === id);
   const label = $('#review-target');
+  $('#review-title').textContent = force ? 'Force start review & merge' : 'Review & merge';
+  $('#review-note').textContent = force
+    ? 'Force start bypasses all queue, slot, overlap, host, quota and cap limits for this review (exempt from quota stop). The reviewer can push fixes and merge after checks pass. Confirm the repository, PR and starting commit.'
+    : 'The reviewer can push fixes and merge after checks pass. Confirm the repository, PR and starting commit.';
+  reviewConfirm.textContent = force ? '⚡ Force start review' : 'Start review';
+  reviewConfirm.classList.toggle('warn', force);
+  reviewConfirm.classList.toggle('primary', !force);
   label.textContent = 'Checking the PR on GitHub…';
   $('#review-error').textContent = '';
   reviewConfirm.disabled = true;
@@ -234,17 +243,17 @@ async function confirmReview(id) {
   let closed = false;
   reviewDialog.addEventListener('close', () => {
     closed = true;
-    if (document.activeElement === document.body) restoreBoardFocus(id, 'review');
+    if (document.activeElement === document.body) restoreBoardFocus(id, force ? 'force-start' : 'review');
   }, { once: true });
   try {
-    const target = await api('GET', `/tasks/${id}/review-target`);
+    const target = await api('GET', `/tasks/${id}/review-target` + (force ? '?force=1' : ''));
     if (closed || !reviewDialog.open) return;
     if (target.repository !== task.repository || target.pullRequestNumber !== task.pullRequestNumber) {
       throw new Error('The PR changed. Close and refresh the card.');
     }
     label.textContent = `${target.repository} #${target.pullRequestNumber}\n${target.head}`;
     reviewConfirm.disabled = false;
-    reviewConfirm.onclick = () => agentAction('review', id, target);
+    reviewConfirm.onclick = () => agentAction(force ? 'force-start' : 'review', id, target);
   } catch (err) {
     if (!closed) label.textContent = err.message;
   }
@@ -254,6 +263,17 @@ async function agentAction(act, id, opts = {}) {
   if (act === 'review') {
     if (!opts.head) return confirmReview(id);
     reviewConfirm.disabled = reviewCancel.disabled = true;
+  }
+  if (act === 'force-start') {
+    const task = tasks.find((t) => t.id === id);
+    if (task?.status === 'pr' && !opts.head) return confirmReview(id, { force: true });
+    if (opts.head) reviewConfirm.disabled = reviewCancel.disabled = true;
+    if (opts.fromDialog) {
+      if (!dialog.open || editingId !== id || form.inert || !form.reportValidity()) return;
+      form.inert = true;
+      $('#form-error').textContent = '';
+      $('#start-override').hidden = true;
+    }
   }
   if (act === 'log') return openLog(runsByTask.get(id), tasks.find((t) => t.id === id));
   if (act === 'stop' && (editingId !== id || !activeRunId() || !confirmAction('stop'))) return;
@@ -270,6 +290,20 @@ async function agentAction(act, id, opts = {}) {
       await saveEdits(true);
       return api('POST', `/tasks/${id}/start`, { ...opts, expected: { ...originalTask, status: 'todo' } });
     },
+    'force-start': async () => {
+      if (opts.fromDialog) {
+        if (originalTask.status === 'todo' && form.elements.status.value === 'todo') {
+          await saveEdits(true);
+          return api('POST', `/tasks/${id}/force-start`, { expected: { ...originalTask, status: 'todo' } });
+        }
+        await saveEdits(false);
+        return api('POST', `/tasks/${id}/force-start`, { expected: { updatedAt: openedAt } });
+      }
+      const body = opts.head
+        ? { repository: opts.repository, pullRequestNumber: opts.pullRequestNumber, head: opts.head, expected: { updatedAt: tasks.find(t => t.id === id)?.updatedAt } }
+        : { expected: { updatedAt: tasks.find(t => t.id === id)?.updatedAt } };
+      return api('POST', `/tasks/${id}/force-start`, body);
+    },
     verify: () => api('POST', `/tasks/${id}/verify`, {}),
     reconcile: () => api('POST', `/tasks/${id}/reconcile`, {}),
     review: () => api('POST', `/tasks/${id}/review`, opts),
@@ -280,30 +314,42 @@ async function agentAction(act, id, opts = {}) {
   try {
     await call();
     if (act === 'reconcile') showToast('GitHub confirmed the merge. Task completed.');
-    if (act === 'review') reviewDialog.close();
+    if (act === 'review' || (act === 'force-start' && opts.head)) reviewDialog.close();
     await load();
-    if (act === 'start' && dialog.open && editingId === id) {
+    if (act === 'force-start') loadRunner();
+    if ((act === 'start' || act === 'force-start') && dialog.open && editingId === id) {
       $('#start-task').hidden = true;
       $('#start-override').hidden = true;
+      $('#start-force').hidden = true;
       $('#form-error').textContent = '';
     }
-    if (['run', 'start', 'verify', 'review'].includes(act)) openLog(runsByTask.get(id), tasks.find((t) => t.id === id));
+    if (['run', 'start', 'force-start', 'verify', 'review'].includes(act)) openLog(runsByTask.get(id), tasks.find((t) => t.id === id));
   } catch (err) {
     if (act === 'start' && dialog.open && editingId === id) {
       $('#form-error').textContent = err.message;
       $('#start-override').hidden = !isQueueHoldOnly(err.data, id);
-    } else if (act === 'review') {
+      if (err.data && typeof isForceableStartError === 'function') {
+        const preview = { ...(typeof tasks !== 'undefined' ? tasks.find((t) => t.id === id) : null), ...taskValues(), status: form.elements.status.value };
+        if (isForceableStartError(err.data, preview)) {
+          const reasons = [...(err.data.blockers ?? []), ...(err.data.skipped ?? []).filter((s) => s.id === id)].map((b) => b.reason);
+          const tip = formatForceTooltip(reasons);
+          $('#start-force').hidden = false;
+          $('#start-force').title = tip;
+          $('#start-force').setAttribute?.('aria-label', tip);
+        }
+      }
+    } else if (act === 'review' || (act === 'force-start' && opts.head)) {
       $('#review-error').textContent = err.message;
       await load();
-    } else if (['stop', 'pause', 'resume'].includes(act) && dialog.open && editingId === id) {
+    } else if ((act === 'force-start' && opts.fromDialog || ['stop', 'pause', 'resume'].includes(act)) && dialog.open && editingId === id) {
       $('#form-error').textContent = err.message;
       await load();
     } else {
       showToast(`${act}: ${err.message}`);
     }
   } finally {
-    if (act === 'review') reviewCancel.disabled = false;
-    if (act === 'start') form.inert = false;
+    if (act === 'review' || (act === 'force-start' && opts.head)) reviewCancel.disabled = false;
+    if (act === 'start' || (act === 'force-start' && opts.fromDialog)) form.inert = false;
   }
 }
 // A Stop or deletion must be confirmed on the same card and run, even across board refreshes.
@@ -478,6 +524,7 @@ $('#run-pane').addEventListener('click', (e) => {
 $('#log-stop').addEventListener('click', () => agentAction('stop', editingId));
 $('#start-task').addEventListener('click', () => agentAction('start', editingId));
 $('#start-override').addEventListener('click', () => agentAction('start', editingId, { overrideHold: true }));
+$('#start-force').addEventListener('click', () => agentAction('force-start', editingId, { fromDialog: true }));
 $('#log-pause').addEventListener('click', () => {
   const run = runsByTask.get(editingId);
   agentAction(run?.status === 'paused' ? 'resume' : 'pause', editingId);
@@ -1361,13 +1408,36 @@ draftDialog.addEventListener('close', () => {
 form.addEventListener('input', storeDraft);
 
 function updateStartLabel() {
-  $('#start-task').textContent = Object.keys(changes(initialValues, taskValues())).length ? '▶ Save & Start' : '▶ Start';
+  const dirty = Object.keys(changes(initialValues, taskValues())).length > 0;
+  $('#start-task').textContent = dirty ? '▶ Save & Start' : '▶ Start';
+  updateForceStartDialog();
+}
+function updateForceStartDialog() {
+  const btn = $('#start-force');
+  const task = editingId && tasks.find((t) => t.id === editingId);
+  if (!task || !meta.runnerEnabled || meta.access === 'read' || form.elements.status.value !== task.status) {
+    btn.hidden = true;
+    return;
+  }
+  const preview = { ...task, ...taskValues(), status: form.elements.status.value };
+  const info = forceStartInfo(preview, {
+    run: runsByTask.get(task.id), tasks, settings, runner: runnerState?.runner, conditions: runnerState?.conditions,
+    familyOf: (m) => (m ? quotaId(m) : 'claude'),
+  });
+  btn.hidden = !info;
+  if (info) {
+    const dirty = form.elements.status.value === 'todo' && Object.keys(changes(initialValues, taskValues())).length > 0;
+    btn.textContent = dirty ? '⚡ Save & Force start' : '⚡ Force start';
+    btn.title = info.title;
+    btn.setAttribute('aria-label', info.title);
+  }
 }
 form.addEventListener('input', updateStartLabel);
 form.elements.status.addEventListener('change', () => {
   $('#form-error').textContent = '';
   $('#start-task').hidden = !meta.runnerEnabled || originalTask.status !== 'todo' || form.elements.status.value !== 'todo';
   $('#start-override').hidden = true;
+  updateForceStartDialog();
 });
 
 async function saveEdits(starting) {
@@ -2586,6 +2656,7 @@ async function refreshView(id) {
         $('#start-task').hidden = !meta.runnerEnabled || task.status !== 'todo';
         $('#start-override').hidden = true;
       }
+      updateForceStartDialog();
       renderRunDetail(task);
     }
   }
@@ -2607,7 +2678,8 @@ async function loadRunner() {
   try {
     const [scheduler, runner, conditions] = await Promise.all([api('GET', '/scheduler'), api('GET', '/runner'), api('GET', '/claim-conditions')]);
     if (request !== runnerRefreshId) return;
-    if (!runnerState || JSON.stringify(runnerState.runner.alerts) !== JSON.stringify(runner.alerts)) boardNeedsRedraw = true;
+    const snap = (r, c) => JSON.stringify([r.alerts, r.claim, r.quota, r.runningByFamily, r.codingRunning, r.codingActive, c]);
+    if (!runnerState || snap(runnerState.runner, runnerState.conditions) !== snap(runner, conditions)) boardNeedsRedraw = true;
     runnerState = { scheduler, runner, conditions, fetchedAt: Date.now() };
     runnerUpdated = new Date().toLocaleTimeString();
   } catch {
@@ -2618,6 +2690,11 @@ async function loadRunner() {
   loadingRunner = false;
   if (viewState === 'Online') connection(viewState, false);
   if (!$('#getting-started').hidden) renderWelcome();
+  if (boardNeedsRedraw && currentView() === 'kanban') {
+    renderBoard();
+    boardNeedsRedraw = false;
+  }
+  if (dialog.open && editingId) updateForceStartDialog();
   if (currentView() === 'control') renderAttention();
   renderRunner();
 }

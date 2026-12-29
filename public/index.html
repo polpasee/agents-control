@@ -364,7 +364,7 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
           <div class="eyebrow">Agent integration</div>
           <div class="panel-title">Task API</div>
         </div>
-        <span class="badge">18 endpoints</span>
+        <span class="badge">19 endpoints</span>
       </div>
       <div class="doc-body">
         <p>Base URL: <code class="origin"></code>. Task responses are the full task JSON plus a derived
@@ -454,6 +454,13 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
               </ul></td>
               <td><ul><li><code>200</code> Task, back in <code>todo</code> with <code>needsInput</code> set</li><li><code>400</code> invalid field</li><li><code>404</code> {"error":"not found"}</li><li><code>409</code> {"error":"Task claim is not active or not in explore, plan, implement or verify"}</li></ul></td>
               <td>Hands a claimed card in <code>explore</code>, <code>plan</code>, <code>implement</code> or <code>verify</code> back to <code>todo</code>, releases its claim and slot (promoting the next queued card), sets server-owned <code>needsInput</code> (<code>{ question, at, by }</code>) and prepends <code>HOLD — NEED INPUT: &lt;question&gt;</code> to <code>description</code>. While <code>needsInput</code> is set, <code>POST /api/tasks/claim</code> skips the card and <code>POST /api/tasks/{id}/claim</code> refuses it with <code>409</code>. The card is released only when a <code>PATCH</code> of <code>description</code> leaves no line matching the <code>HOLD</code> rule (replacing the <code>HOLD — NEED INPUT</code> line with another <code>HOLD</code> line keeps <code>needsInput</code> set, and moving the card by <code>status</code> alone does not clear <code>needsInput</code>).</td></tr>
+            <tr><td class="method">POST</td><td><code>/api/tasks/{id}/force-start</code></td>
+              <td><ul>
+                <li>expected?: object mapping fields to expected values (409 on mismatch)</li>
+                <li>repository?, pullRequestNumber?, head?: required for <code>pr</code> cards, from <code>GET /api/tasks/{id}/review-target?force=1</code></li>
+              </ul></td>
+              <td><ul><li><code>201</code> Run (with <code>forced: true</code>)</li><li><code>400</code> invalid input, no repository profile, unsupported model or missing API key env var</li><li><code>403</code> read-only token or task priority is not <code>high</code> / <code>critical</code></li><li><code>404</code> {"error":"not found"}</li><li><code>409</code> task changed, completed, HOLD/needsInput, agent active, missing PR, pending merge or PR target mismatch</li><li><code>501</code> runner off</li></ul></td>
+              <td>Owner-only force start for <code>high</code> and <code>critical</code> cards in any working state or <code>todo</code>. Leaves the queue (<code>queuedAt: null</code>), takes a slot without evicting active work, and starts that state's agent immediately (<code>todo</code> claims or resumes <code>heldFrom</code>; <code>explore</code>/<code>plan</code>/<code>implement</code> starts Coder at the current round including rework; <code>verify</code> starts Verifier; <code>pr</code> starts PR Review Agent). Bypasses all slot, queue, host, quota, family-cap, priority, repo-allowlist, main-red, last-run-failed and PR-overlap limits for this step only, and exempts the run from <code>quotaGuard</code>. Drain and dry-run never use it.</td></tr>
             <tr><td class="method">GET</td><td><code>/api/performance</code></td>
               <td><ul><li><code>range?</code>: <code>"today"</code> | <code>"week"</code> | <code>"month"</code> | <code>"all"</code> (default <code>"all"</code>)</li></ul></td>
               <td><ul><li><code>200</code> { rows, series, kpis, trends }</li><li><code>400</code> {"error":"range must be one of today, week, month, all"}</li></ul></td>
@@ -581,6 +588,7 @@ TASK_ID=$(curl -sS -X POST "$BASE/tasks" -H "Content-Type: application/json" \
         <button type="button" class="btn danger" id="delete-task">Delete</button>
         <button type="button" class="btn" id="start-task" hidden title="Save any edits, then start if claim conditions allow it">▶ Start</button>
         <button type="button" class="btn warn" id="start-override" hidden title="Save any edits, then start past QUEUE-HOLD only. Other claim blockers still apply.">Start anyway (QUEUE-HOLD only)</button>
+        <button type="button" class="btn warn" id="start-force" hidden title="Force start, bypassing all limits for this step">⚡ Force start</button>
         <span class="error" id="form-error" role="alert"></span>
         <button type="button" class="btn" id="cancel-dialog">Cancel</button>
         <button type="submit" class="btn primary">Save</button>

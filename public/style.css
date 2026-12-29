@@ -491,6 +491,8 @@ table.perf-table { width: 100%; min-width: 900px; border-collapse: collapse; fon
 }
 .agent-btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
 .agent-btn.primary { color: var(--lime); border-color: var(--border-accent); }
+.agent-btn.warn { color: var(--amber); border-color: rgba(245, 166, 35, 0.35); background: rgba(245, 166, 35, 0.1); }
+.agent-btn.warn:hover { background: rgba(245, 166, 35, 0.18); border-color: rgba(245, 166, 35, 0.55); }
 .agent-btn.danger { color: var(--red); }
 .pill.agent-state[data-run="running"] { color: var(--lime); }
 .pill.agent-state[data-run="paused"] { color: var(--amber); }
@@ -971,7 +973,7 @@ button.cr-timer { padding: 0; border: 0; background: none; font: inherit; text-a
   #example-task { margin-top: 6px; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.read-only :is([data-new-task], #example-task, #delete-task, #start-task, #start-override, #log-pause, #log-stop, #task-form [type=submit], #settings-form .dialog-foot, #add-repo) { display: none; }
+.read-only :is([data-new-task], #example-task, #delete-task, #start-task, #start-override, #start-force, #log-pause, #log-stop, #task-form [type=submit], #settings-form .dialog-foot, #add-repo) { display: none; }
 
 /* Diagnostics and task activity */
 .activity-tabs, .trend-bars, .trend-ends, #audit-filters { display: flex; gap: 8px; }
