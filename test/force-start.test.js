@@ -623,17 +623,22 @@ test('the runner refresh redraws the Kanban board only once the cards are loaded
   }
 });
 
-test('the card shows the Force start button from agentControlsHtml, and not for a normal card', () => {
+test('the card buttons: Force start only for a high card, and a forced start that never ran hides no button', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  const html = (priority) => {
-    const card = { id: 'card-0001', status: 'verify', priority, repository: 'org/app', queuedAt: '2026-01-01T00:00:00Z' };
+  const html = (priority, fields = { status: 'verify', queuedAt: '2026-01-01T00:00:00Z' }, allRuns = []) => {
+    const card = { id: 'card-0001', priority, repository: 'org/app', ...fields };
     return runInNewContext(`${app.slice(app.indexOf('const ACTIVE_RUN'), app.indexOf('const reviewDialog'))}\nagentControlsHtml(card)`, {
-      card, meta: { runnerEnabled: true }, runsByTask: new Map(), lastCoderByTask: new Map(), tasks: [card], settings: { repositories: { 'org/app': {} } },
+      card, meta: { runnerEnabled: true }, allRuns, runsByTask: new Map(allRuns.slice(0, 1).map((r) => [r.taskId, r])), lastCoderByTask: new Map(), tasks: [card], settings: { repositories: { 'org/app': {} } },
       runnerState: null, esc: String, onHold: () => false, quotaId, forceStartInfo,
     });
   };
   assert.match(html('high'), /data-act="force-start" data-id="card-0001"/);
   assert.doesNotMatch(html('normal'), /force-start/);
+
+  const neverRan = { taskId: 'card-0001', kind: 'coder', round: 2, status: 'failed', forced: true, forcedFrom: { status: 'implement' } };
+  const rework = { taskId: 'card-0001', kind: 'verifier', round: 1, status: 'exited', verdict: { score: 5, result: 'REWORK' } };
+  assert.match(html('high', { status: 'implement', claimedBy: 'ct:card-000' }, [neverRan, rework]), /data-act="run"[^>]*>▶ Rework round 2/);
+  assert.doesNotMatch(html('high', { status: 'todo' }, [neverRan]), /Last run failed/);
 });
 
 test('the Force start button follows what Start and Run really refuse: LAST-RUN-FAILED on todo, no family limit on rework', async (t) => {

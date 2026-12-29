@@ -182,10 +182,15 @@ function cardHtml(t, i, merged) {
 let runsByTask = new Map();
 let lastCoderByTask = new Map(); // the run LAST-RUN-FAILED looks at; a forced start that never ran (forcedFrom) is not one
 const ACTIVE_RUN = ['running', 'paused'];
+// The run that decides a card's buttons, as latestRun in src/runner.js: never a forced start whose agent did not run.
+const startedRunOf = (id) => {
+  const run = runsByTask.get(id);
+  return run?.forcedFrom ? allRuns.find((r) => r.taskId === id && !r.forcedFrom) : run;
+};
 
 function agentControlsHtml(t) {
   if (!meta.runnerEnabled || meta.access === 'read') return '';
-  const run = runsByTask.get(t.id);
+  const run = startedRunOf(t.id);
   const active = run && ACTIVE_RUN.includes(run.status);
   const btn = (act, label, title, cls = '') => `<button type="button" class="agent-btn ${cls}" data-act="${act}" data-id="${esc(t.id)}" title="${esc(title)}">${label}</button>`;
   const parts = [];
@@ -1431,7 +1436,7 @@ function updateForceStartDialog() {
   }
   const preview = { ...task, ...taskValues(), status: form.elements.status.value };
   const info = forceStartInfo(preview, {
-    run: runsByTask.get(task.id), lastCoder: lastCoderByTask.get(task.id), tasks, settings, runner: runnerState?.runner, conditions: runnerState?.conditions,
+    run: startedRunOf(task.id), lastCoder: lastCoderByTask.get(task.id), tasks, settings, runner: runnerState?.runner, conditions: runnerState?.conditions,
     familyOf: (m) => (m ? quotaId(m) : 'claude'),
   });
   btn.hidden = !info;
