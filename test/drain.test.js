@@ -1404,6 +1404,39 @@ test('Drain resumes answered Verifier and reviewer HOLDs from Todo while coding 
   }
 });
 
+test('a confirmed Drain runs its whole plan when a resumed reviewer HOLD only queues', async () => {
+  const fake = FLOW.replace("ct('merge', '0')", "ct('needs-input', 'Which option?')");
+  const { store, runner, stopAll, bin } = await board({ fake });
+  updateConditions(store, { maxParallel: 2 });
+  try {
+    const held = [];
+    for (const [title, pullRequestNumber] of [['Held A', 12], ['Held B', 13]]) {
+      const { id } = store.create({ title, repository: 'org/app', status: 'pr', pullRequestNumber });
+      const review = runner.review(id);
+      for (let i = 0; i < 200 && store.getRun(review.id).status === 'running'; i++) await sleep(25);
+      assert.equal(store.getRun(review.id).status, 'exited');
+      held.push(id);
+    }
+    const [a, b] = held;
+    writeFileSync(bin, FAKE);
+    // The PR in review overlaps both held PRs (no file lists), so a resumed card queues and starts no reviewer.
+    const inReview = store.create({ title: 'In review', repository: 'org/app', status: 'pr', pullRequestNumber: 14 });
+    assert.ok(runner.review(inReview.id)?.id);
+    for (const id of held) store.update(id, { description: 'Use the first option.' });
+    const next = store.create({ title: 'New coding work', repository: 'org/app' }).id;
+
+    const { plan, skipped } = runner.previewDrain();
+    assert.deepEqual(plan.map(({ id, role }) => [id, role]), [[a, 'review'], [next, 'coding']]);
+    assert.deepEqual(skipped, []);
+    assert.deepEqual(runner.drain(Date.now(), plan).started, [a, next]);
+    assert.ok(store.get(a).queuedAt);
+    assert.equal(store.get(b).status, 'todo', 'a card outside the confirmed plan is not started');
+    assert.deepEqual(runner.drain().started, [b], 'the next scheduled Drain takes it');
+  } finally {
+    stopAll();
+  }
+});
+
 test('Start reports only blockers for an answered reviewer HOLD and can override QUEUE-HOLD', async () => {
   const host = { load: 1, disk: 500 };
   const fake = FLOW.replace("ct('merge', '0')", "ct('needs-input', 'Which option?')");

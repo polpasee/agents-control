@@ -1167,8 +1167,10 @@ export function createRunner(store, {
       if (action === 'verify') attempt(action, list, verify, result.verifies);
       if (action === 'rework') attempt(action, list, run, result.reworks);
     }
+    // A confirmed run claims from its plan only: a card outside it never takes the turn of a planned one.
+    const planned = (id) => approved?.find(p => p.id === id && p.action === 'coding');
     for (let guard = 0; guard < 50; guard++) {
-      let ev = evaluate();
+      let ev = evaluate(approved && store.list().filter((t) => t.status !== 'todo' || planned(t.id)));
       if (!approved && !ev.candidate && !result.diskClean && ev.blockers.some((b) => b.reason === 'DISK-LOW')) {
         const cleaned = maybeCleanDisk(now);
         if (cleaned) {
@@ -1182,9 +1184,7 @@ export function createRunner(store, {
         break;
       }
       try {
-        const item = approved?.find(p => p.id === ev.candidate.id && p.action === 'coding');
-        if (approved && !item) break;
-        if (!run(ev.candidate.id, item?.target)) break;
+        if (!run(ev.candidate.id, planned(ev.candidate.id)?.target)) break;
         result.started.push(ev.candidate.id);
         spendClaim(store);
       } catch (err) {
