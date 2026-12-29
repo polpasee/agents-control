@@ -267,13 +267,27 @@ async function agentAction(act, id, opts = {}) {
   }
   if (act === 'force-start') {
     const task = tasks.find((t) => t.id === id);
-    if (task?.status === 'pr' && !opts.head) return confirmReview(id, { force: true });
     if (opts.head) reviewConfirm.disabled = reviewCancel.disabled = true;
     if (opts.fromDialog) {
       if (!dialog.open || editingId !== id || form.inert || !form.reportValidity()) return;
       form.inert = true;
       $('#form-error').textContent = '';
       $('#start-override').hidden = true;
+    }
+    if (task?.status === 'pr' && !opts.head) {
+      if (opts.fromDialog) {
+        // Save first: the review uses the stored model and priority, and the confirmation sends the card's new updatedAt.
+        try {
+          await saveEdits(false);
+          await load();
+        } catch (err) {
+          $('#form-error').textContent = err.message;
+          return;
+        } finally {
+          form.inert = false;
+        }
+      }
+      return confirmReview(id, { force: true });
     }
   }
   if (act === 'log') return openLog(runsByTask.get(id), tasks.find((t) => t.id === id));
@@ -1422,7 +1436,7 @@ function updateForceStartDialog() {
   });
   btn.hidden = !info;
   if (info) {
-    const dirty = form.elements.status.value === 'todo' && Object.keys(changes(initialValues, taskValues())).length > 0;
+    const dirty = Object.keys(changes(initialValues, taskValues())).length > 0;
     btn.textContent = dirty ? '⚡ Save & Force start' : '⚡ Force start';
     btn.title = info.title;
     btn.setAttribute('aria-label', info.title);
@@ -2688,7 +2702,7 @@ async function loadRunner() {
   loadingRunner = false;
   if (viewState === 'Online') connection(viewState, false);
   if (!$('#getting-started').hidden) renderWelcome();
-  if (boardNeedsRedraw && currentView() === 'kanban') {
+  if (tasksLoaded && boardNeedsRedraw && currentView() === 'kanban') {
     renderBoard();
     boardNeedsRedraw = false;
   }

@@ -386,7 +386,16 @@ test('force-start never bypasses normal/low priority, read-only token, AGENT-ACT
   assert.equal((await b.call('POST', `/tasks/${activeCard.id}/force-start`, {})).status, 201);
   assert.equal((await b.call('POST', `/tasks/${activeCard.id}/force-start`, {})).status, 409);
 
-  // 11. done -> 409
+  // 11. claimed by another agent -> 409
+  for (const status of ['implement', 'verify']) {
+    const other = b.store.create({ title: `other ${status}`, repository: 'org/app', priority: 'high' });
+    b.store.claimById(other.id, { agentId: 'someone-else' }, Date.now(), { force: true });
+    for (const s of ['plan', 'implement', 'verify'].slice(0, status === 'verify' ? 3 : 2)) assert.equal(b.store.advance(other.id, { agentId: 'someone-else' }).status, s);
+    assert.equal((await b.call('POST', `/tasks/${other.id}/force-start`, {})).status, 409);
+    assert.equal(b.store.listRuns(other.id).length, 0);
+  }
+
+  // 12. done -> 409
   const doneCard = b.store.create({ title: 'done card', repository: 'org/app', priority: 'critical', status: 'done' });
   assert.equal((await b.call('POST', `/tasks/${doneCard.id}/force-start`, {})).status, 409);
 });
@@ -435,16 +444,17 @@ const placeOf = (task) => Object.fromEntries(['status', 'queuedAt', 'heldFrom', 
 const active = (b, status) => b.store.list().filter((t) => t.status === status && !t.queuedAt).length;
 const PR = { repository: 'org/app', pullRequestNumber: 7, head: 'a'.repeat(40) };
 
-for (const step of ['implement', 'verify', 'pr']) {
-  test(`a missing agent CLI puts a force-started queued ${step} card back in its queue, and no attempt is used`, async (t) => {
+for (const [step, maxAttempts] of ['implement', 'verify', 'pr'].flatMap((s) => [[s, 2], [s, null]])) {
+  test(`a missing agent CLI puts a force-started queued ${step} card back in its queue, and no attempt is used (maxAttempts ${maxAttempts})`, async (t) => {
     const b = await board();
     t.after(b.stopAll);
     await b.call('PATCH', '/settings', { limits: { coding: 1, verify: 1, pr: 1 } });
-    await b.call('PATCH', '/claim-conditions', { maxAttempts: 2 });
+    await b.call('PATCH', '/claim-conditions', { maxAttempts });
     const occupant = b.store.create({ title: 'occupant', repository: 'org/app', status: step, ...(step === 'pr' && { pullRequestNumber: 1, prFiles: ['a.js'] }) });
     const { id, agentId } = cardAt(b, step === 'implement' ? 'verify' : step, step === 'pr' ? { pullRequestNumber: 7, prFiles: ['b.js'] } : {});
+    const at = new Date().toISOString();
+    b.store.saveRun({ id: 'c1', taskId: id, kind: 'coder', agentId, round: 1, status: 'exited', startedAt: new Date(Date.now() - 1000).toISOString(), endedAt: at });
     if (step === 'implement') {
-      const at = new Date().toISOString();
       b.store.saveRun({ id: 'v1', taskId: id, kind: 'verifier', agentId, round: 1, status: 'exited', startedAt: at, endedAt: at, verdict: { score: 5, result: 'REWORK', findings: 'x' } });
       b.store.rework(id, { agentId });
     }
@@ -489,6 +499,14 @@ for (const step of ['implement', 'verify', 'pr']) {
     const before = placeOf(b.store.get(id));
     assert.deepEqual([before.status, before.heldFrom], ['todo', step]);
 
+    if (step === 'pr') {
+      // The held review still refuses another commit and a merge that is not confirmed.
+      assert.equal((await b.call('POST', `/tasks/${id}/force-start`, { ...PR, head: 'b'.repeat(40) })).status, 409);
+      b.store.saveRun({ ...b.store.getRun('r1'), pendingMerge: PR });
+      assert.equal((await b.call('POST', `/tasks/${id}/force-start`, {})).status, 409);
+      b.store.saveRun({ ...b.store.getRun('r1'), pendingMerge: null });
+      assert.deepEqual(placeOf(b.store.get(id)), before);
+    }
     removeCli(b);
     const res = await b.call('POST', `/tasks/${id}/force-start`, {});
     assert.deepEqual([res.status, res.body.kind], [201, { implement: 'coder', verify: 'verifier', pr: 'reviewer' }[step]]);
@@ -539,6 +557,83 @@ test('the task dialog Force start survives a check-up heartbeat and still refuse
   b.store.update(other.id, { title: 'renamed elsewhere' });
   assert.match(await force(other.id, stale), /changed elsewhere/);
   assert.equal(b.store.listRuns(other.id).length, 0);
+});
+
+test('force-start on a failed rework round continues that round with its findings', async (t) => {
+  const b = await board();
+  t.after(b.stopAll);
+  const { id, agentId } = cardAt(b, 'implement');
+  const at = (s) => new Date(Date.now() - s * 1000).toISOString();
+  b.store.saveRun({ id: 'v1', taskId: id, kind: 'verifier', agentId, round: 1, status: 'exited', startedAt: at(20), endedAt: at(15), verdict: { score: 5, result: 'REWORK', findings: 'Fix edge case Y' } });
+  b.store.saveRun({ id: 'c2', taskId: id, kind: 'coder', agentId, round: 2, status: 'failed', startedAt: at(10), endedAt: at(5) });
+  const res = await b.call('POST', `/tasks/${id}/force-start`, {});
+  assert.deepEqual([res.status, res.body.kind, res.body.round], [201, 'coder', 2]);
+  assert.match(readFileSync(res.body.briefPath, 'utf8'), /Rework round 2[\s\S]*Fix edge case Y[\s\S]*respawn in place/);
+});
+
+test('Force start on a pr card saves the dialog edits, confirms with ?force=1 and posts to force-start', async (t) => {
+  const b = await board();
+  t.after(b.stopAll);
+  await b.call('PATCH', '/settings', { limits: { pr: 1 } });
+  b.store.create({ title: 'occupant', repository: 'org/app', status: 'pr', pullRequestNumber: 1, prFiles: ['a.js'] });
+  const { id } = cardAt(b, 'pr', { priority: 'normal', pullRequestNumber: 7, prFiles: ['b.js'] });
+  assert.ok(b.store.get(id).queuedAt);
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const shown = { title: 'card at pr', priority: 'normal', prModel: '', status: 'pr' };
+  const elements = {};
+  const el = (s) => (elements[s] ??= { classList: { toggle() {} }, addEventListener() {}, showModal() { this.open = true; }, close() { this.open = false; } });
+  const calls = [];
+  const context = {
+    form: { reportValidity: () => true, elements: { status: { value: 'pr' } } }, dialog: { open: true }, editingId: id, tasks: b.store.list(),
+    originalTask: { ...shown }, initialValues: { ...shown }, taskValues: () => ({ ...shown, priority: 'high', prModel: 'claude-sonnet-5-6' }), changes, runsByTask: new Map(),
+    $: el, reviewDialog: el('dialog'), reviewConfirm: el('confirm'), reviewCancel: el('cancel'), document: {},
+    updateStartLabel() {}, clearDraft() {}, showToast() {}, loadRunner() {}, openLog() {}, restoreBoardFocus() {},
+    load() { context.tasks = b.store.list(); },
+    api: async (method, path, body) => {
+      calls.push(`${method} ${path.replace(id, 'ID')}`);
+      const res = await b.call(method, path, structuredClone(body));
+      if (res.status >= 400) throw Object.assign(new Error(res.body.error), { data: res.body });
+      return res.body;
+    },
+  };
+  await runInNewContext(
+    app.slice(app.indexOf('async function confirmReview'), app.indexOf('// A Stop'))
+    + app.slice(app.indexOf('async function saveEdits'), app.indexOf('let openedAt;'))
+    + "\nagentAction('force-start', editingId, { fromDialog: true })", context);
+  assert.equal(el('#review-target').textContent, `org/app #7\n${'a'.repeat(40)}`);
+  assert.equal(context.form.inert, false);
+  assert.equal(b.store.listRuns(id).length, 0, 'nothing starts before the owner confirms');
+  await el('confirm').onclick();
+  assert.equal(el('#review-error').textContent, '');
+  assert.deepEqual(calls, ['PATCH /tasks/ID', 'GET /tasks/ID/review-target?force=1', 'POST /tasks/ID/force-start']);
+  const run = b.store.listRuns(id)[0];
+  assert.deepEqual([b.store.get(id).queuedAt, run.kind, run.model, run.forced], [null, 'reviewer', 'claude-sonnet-5-6', true]);
+});
+
+test('the runner refresh redraws the Kanban board only once the cards are loaded', async () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const source = app.slice(app.indexOf('let boardNeedsRedraw'), app.indexOf('let boardNeedsRedraw') + app.slice(app.indexOf('let boardNeedsRedraw')).indexOf('\n}\n') + 3);
+  for (const tasksLoaded of [false, true]) {
+    let drawn = 0;
+    await runInNewContext(`${source}\nloadRunner()`, {
+      tasksLoaded, meta: { runnerEnabled: true }, api: async () => ({}), viewState: 'Online', connection() {}, $: () => ({ hidden: true }), renderWelcome() {},
+      currentView: () => 'kanban', renderBoard() { drawn += 1; }, dialog: { open: false }, editingId: null, updateForceStartDialog() {}, renderAttention() {}, renderRunner() {},
+    });
+    assert.equal(drawn, tasksLoaded ? 1 : 0);
+  }
+});
+
+test('the card shows the Force start button from agentControlsHtml, and not for a normal card', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const html = (priority) => {
+    const card = { id: 'card-0001', status: 'verify', priority, repository: 'org/app', queuedAt: '2026-01-01T00:00:00Z' };
+    return runInNewContext(`${app.slice(app.indexOf('const ACTIVE_RUN'), app.indexOf('const reviewDialog'))}\nagentControlsHtml(card)`, {
+      card, meta: { runnerEnabled: true }, runsByTask: new Map(), lastCoderByTask: new Map(), tasks: [card], settings: { repositories: { 'org/app': {} } },
+      runnerState: null, esc: String, onHold: () => false, quotaId, forceStartInfo,
+    });
+  };
+  assert.match(html('high'), /data-act="force-start" data-id="card-0001"/);
+  assert.doesNotMatch(html('normal'), /force-start/);
 });
 
 test('the Force start button follows what Start and Run really refuse: LAST-RUN-FAILED on todo, no family limit on rework', async (t) => {

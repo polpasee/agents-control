@@ -146,7 +146,8 @@ export function createRunner(store, {
   const cardAgent = (taskId) => `ct:${taskId.slice(0, 8)}`;
   const activeRuns = () => store.listActiveRuns();
   const activeRunOf = (taskId) => store.listRuns(taskId).find((r) => ACTIVE.includes(r.status));
-  const latestRun = (taskId, kind) => store.listRuns(taskId).find((r) => !kind || (r.kind ?? 'coder') === kind) ?? null;
+  // A forced start whose agent never ran (forcedFrom) is skipped: the card went back to where the run before it left it.
+  const latestRun = (taskId, kind) => store.listRuns(taskId).find((r) => !r.forcedFrom && (!kind || (r.kind ?? 'coder') === kind)) ?? null;
   const patchRun = (id, patch) => store.saveRun({ ...store.getRun(id), ...patch });
   const nowIso = () => new Date().toISOString();
   // The env var an api-key family lacks (AUTHMODE-NOENV): such a family never starts, so a card cannot fall back to a subscription.
