@@ -2564,6 +2564,7 @@ async function refreshView(id) {
   $('#repo-names').innerHTML = Object.keys(settings.repositories).map((name) => `<option value="${esc(name)}">`).join('');
   if (boardChanged || boardNeedsRedraw) {
     renderBoard();
+    if (runnerState) renderRunner();
     boardNeedsRedraw = false;
   }
   renderUsage(usageData);
@@ -2726,8 +2727,26 @@ function renderRunner() {
         <span>Load-AVG<small>${maxLoad === null ? 'no limit' : `max ${maxLoad}`}</small></span>
       </div>`;
   }
+  const activeStates = new Set(['explore', 'plan', 'implement', 'verify', 'pr']);
+  let activeTasks = 0, totalTasks = 0;
+  for (const t of tasks) {
+    if (t.status === 'done') continue;
+    totalTasks++;
+    if (activeStates.has(t.status) && !t.queuedAt) activeTasks++;
+  }
+  const taskFrac = totalTasks > 0 ? Math.min(1, activeTasks / totalTasks) : 0;
+  const taskTitle = `${activeTasks} active of ${totalTasks} open task${totalTasks === 1 ? '' : 's'}`;
+  const taskDonut = `
+      <div class="cr-timer" data-job="task" title="${esc(taskTitle)}">
+        <svg viewBox="0 0 60 60" aria-hidden="true">
+          <circle class="track" cx="30" cy="30" r="${R}"/>
+          ${taskFrac > 0 ? `<circle class="arc" cx="30" cy="30" r="${R}" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - taskFrac)}"/>` : ''}
+          <text x="30" y="34">${activeTasks}</text>
+        </svg>
+        <span>Task<small>Total ${totalTasks}</small></span>
+      </div>`;
   const restoreFocus = document.activeElement?.matches(drainButton);
-  box.innerHTML = `${loadDonut}${donut('checkup', 'Check-up')}${donut('drain', 'Drain-Task')}`;
+  box.innerHTML = `${loadDonut}${donut('checkup', 'Check-up')}${donut('drain', 'Drain-Task')}${taskDonut}`;
   if (document.body?.classList.contains('read-only')) box.querySelector(drainButton).disabled = true;
   if (restoreFocus) box.querySelector(drainButton)?.focus();
   renderCheckup(s, runnerState.conditions, nowMs, r);
