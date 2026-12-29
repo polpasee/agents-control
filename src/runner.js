@@ -1063,32 +1063,33 @@ export function createRunner(store, {
     return evaluate([], { drain: false }).blockers;
   };
 
-  // Fail closed: a todo card whose family has no fresh quota reading is not claimed. When one is missing or stale this starts
-  // (or joins) a Token Checkup and returns its promise; null = every reading a todo card needs is fresh, or one was asked for lately.
-  // Drain does not wait for it (its tick is sync): the card waits one tick. The dry-run and Start routes await it.
-  // Only a card that is passed over for QUOTA-UNKNOWN / QUOTA-STALE asks for it (not a HOLD, failed or Critical card, nor a family
-  // with no Token Checkup: no refresh reads those). A refresh that did not fix it backs off (30 s, doubling to 15 min), so a reader
-  // that keeps failing is not run every tick; the wait resets once every reading is fresh.
+  // Share one Token Checkup and retry backoff across the claim and Run paths.
   let quotaAsked = 0;
   let quotaBackoff = 30_000;
-  const refreshIfStale = (tasks = store.list(), retry = false) => {
-    const cards = usage.get()?.cards ?? [];
-    const waiting = tasks.some((t) => {
-      const last = t.status !== 'todo' && t.status !== 'done' && !activeRunOf(t.id) && latestRun(t.id);
-      return last && readBeforeStop(cards.find((u) => u.id === last.family), last);
-    });
-    const unread = (s) => (s?.reason === 'QUOTA-UNKNOWN' || s?.reason === 'QUOTA-STALE') && s.listed !== false;
-    const wanted = waiting || evaluate(tasks, { retry }).skipped.some(unread) || tasks.some((t) => t.queuedAt && unread(stepBlocked(t, t.status)));
-    if (!wanted) {
-      quotaBackoff = 30_000;
-      return null;
-    }
+  const unreadQuota = (s) => (s?.reason === 'QUOTA-UNKNOWN' || s?.reason === 'QUOTA-STALE') && s.listed !== false;
+  const refreshQuota = () => {
     const inFlight = usage.pending?.();
     if (inFlight) return inFlight;
     if (!usage.refresh || Date.now() - quotaAsked < quotaBackoff) return null;
     quotaAsked = Date.now();
     quotaBackoff = Math.min(quotaBackoff * 2, 15 * 60_000);
     return Promise.resolve(usage.refresh()).catch(() => {});
+  };
+
+  // Drain keeps going while Token Checkup runs. Dry-run and Start await the same checkup.
+  const refreshIfStale = (tasks = store.list(), retry = false) => {
+    const cards = usage.get()?.cards ?? [];
+    const waiting = tasks.some((t) => {
+      const last = t.status !== 'todo' && t.status !== 'done' && !activeRunOf(t.id) && latestRun(t.id);
+      return last && readBeforeStop(cards.find((u) => u.id === last.family), last);
+    });
+    const wanted = waiting || evaluate(tasks, { retry }).skipped.some(unreadQuota)
+      || tasks.some((t) => t.queuedAt && unreadQuota(stepBlocked(t, t.status)));
+    if (!wanted) {
+      quotaBackoff = 30_000;
+      return null;
+    }
+    return refreshQuota();
   };
 
   const dueGroups = tasks => [
@@ -1227,6 +1228,7 @@ export function createRunner(store, {
     run, start, verify, verdict, finding, rework, review, lightGate, cleanup, sweep, stop, tick, drain, evaluate, refreshIfStale, onAdvance, onCompleteNoPr, advanceGate, reportMainRed, clearMainRed, mainRed: mainRedState,
     cleanDisk: diskClean && (() => maybeCleanDisk(Date.now(), { force: true })),
     reviewTarget, merge, reconcile, previewDrain, runBlockers,
+    refreshRunQuota: (blockers) => blockers.some(unreadQuota) ? refreshQuota() : null,
     pause: (taskId, runId) => setPaused(taskId, true, runId),
     resume: (taskId, runId) => setPaused(taskId, false, runId),
     status: (tasks = store.list()) => ({

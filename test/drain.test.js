@@ -1481,8 +1481,14 @@ test('Start reports only blockers for an answered reviewer HOLD and can override
 });
 
 for (const [state, kind] of [['pr', 'reviewer'], ['verify', 'verifier']]) {
-  test(`POST /run resumes a promoted ${kind} HOLD while Coders are at maxParallel`, async () => {
-    const { store, runner, call, stopAll } = await board();
+  test(`POST /run checks capacity and refreshes stale quota for a promoted ${kind} HOLD`, async () => {
+    let cards = freshCards();
+    const usage = { ...stubUsage(), get: () => ({ cards }), async refresh() {
+      await sleep(1);
+      this.refreshes += 1;
+      cards = freshCards();
+    } };
+    const { store, runner, call, stopAll } = await board({ usage });
     updateConditions(store, { maxParallel: 1 });
     store.updateSettings({ limits: { [state]: 1 } });
     const task = cardInImplement(store, 'Resume held step', { pullRequestNumber: 12 });
@@ -1500,13 +1506,25 @@ for (const [state, kind] of [['pr', 'reviewer'], ['verify', 'verifier']]) {
     assert.ok(store.resumeHeld(task.id, { agentId: task.agentId }).queuedAt);
     const coder = store.create({ title: 'Coding', repository: 'org/app' });
     try {
-      assert.equal(runner.run(coder.id).kind, 'coder');
       store.update(blocker.id, { status: 'done' });
       store.promoteQueue();
       assert.deepEqual([store.get(task.id).heldFrom, task.queued()], [state, false]);
-      const result = await call('POST', `/tasks/${task.id}/run`, {});
+      const run = () => call('POST', `/tasks/${task.id}/run`, {});
+      const occupied = { ...reviewer, id: 'occupied-step', taskId: blocker.id, agentId: 'agent:occupied', kind };
+      store.saveRun(occupied);
+      const denied = await run();
+      assert.equal(denied.status, 409);
+      assert.deepEqual(denied.body.blockers.map((b) => b.reason), ['MAX-PARALLEL']);
+      assert.equal(usage.refreshes, 0);
+      store.saveRun({ ...occupied, status: 'exited' });
+
+      assert.equal(runner.run(coder.id).kind, 'coder');
+      const readAt = new Date(Date.now() - 60 * 60_000).toISOString();
+      cards = cards.map((card) => ({ ...card, readAt }));
+      const result = await run();
       assert.equal(result.status, 201, JSON.stringify(result.body));
       assert.equal(result.body.kind, kind);
+      assert.equal(usage.refreshes, 1);
     } finally {
       stopAll();
     }
