@@ -146,10 +146,18 @@ export function isForceableStartError(data, task) {
   return blockers.length > 0 || skipped.length > 0;
 }
 
+// The rule of evaluateClaim's LAST-RUN-FAILED (src/conditions.js, mayRetry in src/recovery.js), which the browser cannot load.
+function lastRunFailed(last, attempts, max) {
+  if (!['failed', 'stopped'].includes(last?.status)) return false;
+  const retryable = last.status === 'failed' || last.stopReason === 'quota';
+  return !((last.round ?? 1) === 1 && max != null && attempts < max && retryable);
+}
+
+// lastCoder = the card's newest Coder run; run = its newest run of any kind.
 // Returns { reasons, title } when the owner should see a Force start button for this card, else null.
 // Shown only for high/critical cards with no active agent, passing non-bypassable checks, when either:
 // (a) the card is queued (queuedAt), or (b) it is a todo or rework/resume coding card blocked by a limit.
-export function forceStartInfo(task, { run = null, tasks = [], settings = {}, runner = null, conditions = null, familyOf = () => 'claude' } = {}) {
+export function forceStartInfo(task, { run = null, lastCoder = null, tasks = [], settings = {}, runner = null, conditions = null, familyOf = () => 'claude' } = {}) {
   if (!task || !FORCE_PRIORITIES.has(task.priority) || task.status === 'done') return null;
   if (run && (run.status === 'running' || run.status === 'paused')) return null;
   if (onHold(task) || task.needsInput) return null;
@@ -174,13 +182,17 @@ export function forceStartInfo(task, { run = null, tasks = [], settings = {}, ru
   const totalQueued = tasks.filter((t) => Boolean(t.queuedAt)).length;
   const c = conditions ?? {};
 
-  const addFamilyAndHost = () => {
+  // The limits that also refuse POST /run on a rework or resumed card; the family limits do not.
+  const addHost = () => {
     if (!runner) return;
     if (c.maxLoad != null && runner.load > c.maxLoad) add('LOAD-HIGH');
     if (c.minFreeDiskGb != null && runner.freeDiskGb < c.minFreeDiskGb) add('DISK-LOW');
     const isCoder = targetKind === 'coder';
     const parallelCount = isCoder ? (runner.codingRunning ?? 0) : ((runner.running ?? 0) + (runner.paused ?? 0) - (runner.codingRunning ?? 0));
     if (c.maxParallel != null && parallelCount >= c.maxParallel) add('MAX-PARALLEL');
+  };
+  const addFamily = () => {
+    if (!runner) return;
     if (c.familyCaps?.[family] != null && (runner.runningByFamily?.[family] ?? 0) >= c.familyCaps[family]) add('FAMILY-CAP');
     if (task.priority !== 'critical') {
       const quotaOn = c.quotaMaxPercent != null || c.quotaDrainPercent != null;
@@ -199,7 +211,8 @@ export function forceStartInfo(task, { run = null, tasks = [], settings = {}, ru
     const slot = CODING_STATES.has(task.status) ? 'coding' : task.status;
     if (limits[slot] && activeInSlot(slot) >= limits[slot]) add(slot === 'coding' ? 'CODING-FULL' : `${slot.toUpperCase()}-FULL`);
     if (task.status === 'pr' && tasks.some((o) => o.id !== task.id && o.status === 'pr' && !o.queuedAt && prOverlaps(task, o))) add('PR-OVERLAP');
-    addFamilyAndHost();
+    addHost();
+    addFamily();
     if (!reasons.length) add('QUEUED');
     return { reasons, title: formatForceTooltip(reasons) };
   }
@@ -222,7 +235,9 @@ export function forceStartInfo(task, { run = null, tasks = [], settings = {}, ru
     if (runner?.alerts?.some((a) => a.kind === 'MAIN-RED' && a.repository === task.repository && a.taskId !== task.id)) add('MAIN-RED');
     if (c.repositories && !c.repositories.includes(task.repository)) add('REPO-NOT-ALLOWED');
     if (c.minPriority && PRIORITY_ORDER[task.priority] > PRIORITY_ORDER[c.minPriority]) add('BELOW-MIN-PRIORITY');
-    addFamilyAndHost();
+    if (lastRunFailed(lastCoder, task.attemptCount ?? 0, c.maxAttempts)) add('LAST-RUN-FAILED');
+    addHost();
+    addFamily();
     return reasons.length ? { reasons, title: formatForceTooltip(reasons) } : null;
   }
 
@@ -232,7 +247,7 @@ export function forceStartInfo(task, { run = null, tasks = [], settings = {}, ru
     const isResume = ours && run && (!run.kind || run.kind === 'coder') && ['failed', 'stopped'].includes(run.status);
     const isHeld = ours && task.heldFrom === task.status;
     if (!isRework && !isResume && !isHeld) return null;
-    addFamilyAndHost();
+    addHost();
     return reasons.length ? { reasons, title: formatForceTooltip(reasons) } : null;
   }
 

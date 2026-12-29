@@ -180,6 +180,7 @@ function cardHtml(t, i, merged) {
 // ---------- Agents on a card: Run / Pause / Resume / Stop / Review / Log ----------
 // The latest run of each card, from GET /api/runs (newest first), refreshed with the board.
 let runsByTask = new Map();
+let lastCoderByTask = new Map(); // the run LAST-RUN-FAILED looks at; a forced start that never ran (forcedFrom) is not one
 const ACTIVE_RUN = ['running', 'paused'];
 
 function agentControlsHtml(t) {
@@ -214,7 +215,7 @@ function agentControlsHtml(t) {
       parts.push(btn('run', `▶ Rework round ${(run.round ?? 1) + 1}`, `The Verifier scored ${run.verdict.score}/10; start the Coder's next round with its findings`, 'primary'));
     }
     if (t.status === 'pr' && !t.queuedAt && t.pullRequestNumber) parts.push(btn('review', '▶ Review & merge', 'Start the PR Review Agent (Step 5)', 'primary'));
-    const force = forceStartInfo(t, { run, tasks, settings, runner: runnerState?.runner, conditions: runnerState?.conditions, familyOf: (m) => (m ? quotaId(m) : 'claude') });
+    const force = forceStartInfo(t, { run, lastCoder: lastCoderByTask.get(t.id), tasks, settings, runner: runnerState?.runner, conditions: runnerState?.conditions, familyOf: (m) => (m ? quotaId(m) : 'claude') });
     if (force) parts.push(btn('force-start', '⚡ Force start', force.title, 'warn'));
   }
   return parts.length ? `<div class="card-agent">${parts.join('')}</div>` : '';
@@ -292,12 +293,9 @@ async function agentAction(act, id, opts = {}) {
     },
     'force-start': async () => {
       if (opts.fromDialog) {
-        if (originalTask.status === 'todo' && form.elements.status.value === 'todo') {
-          await saveEdits(true);
-          return api('POST', `/tasks/${id}/force-start`, { expected: { ...originalTask, status: 'todo' } });
-        }
-        await saveEdits(false);
-        return api('POST', `/tasks/${id}/force-start`, { expected: { updatedAt: openedAt } });
+        // The displayed fields, not updatedAt: a check-up heartbeat changes that every tick.
+        await saveEdits(originalTask.status === 'todo');
+        return api('POST', `/tasks/${id}/force-start`, { expected: { ...originalTask } });
       }
       const body = opts.head
         ? { repository: opts.repository, pullRequestNumber: opts.pullRequestNumber, head: opts.head, expected: { updatedAt: tasks.find(t => t.id === id)?.updatedAt } }
@@ -328,15 +326,13 @@ async function agentAction(act, id, opts = {}) {
     if (act === 'start' && dialog.open && editingId === id) {
       $('#form-error').textContent = err.message;
       $('#start-override').hidden = !isQueueHoldOnly(err.data, id);
-      if (err.data && typeof isForceableStartError === 'function') {
-        const preview = { ...(typeof tasks !== 'undefined' ? tasks.find((t) => t.id === id) : null), ...taskValues(), status: form.elements.status.value };
-        if (isForceableStartError(err.data, preview)) {
-          const reasons = [...(err.data.blockers ?? []), ...(err.data.skipped ?? []).filter((s) => s.id === id)].map((b) => b.reason);
-          const tip = formatForceTooltip(reasons);
-          $('#start-force').hidden = false;
-          $('#start-force').title = tip;
-          $('#start-force').setAttribute?.('aria-label', tip);
-        }
+      const preview = { ...tasks.find((t) => t.id === id), ...taskValues(), status: form.elements.status.value };
+      if (isForceableStartError(err.data, preview)) {
+        const reasons = [...(err.data.blockers ?? []), ...(err.data.skipped ?? []).filter((s) => s.id === id)].map((b) => b.reason);
+        const tip = formatForceTooltip(reasons);
+        $('#start-force').hidden = false;
+        $('#start-force').title = tip;
+        $('#start-force').setAttribute('aria-label', tip);
       }
     } else if (act === 'review' || (act === 'force-start' && opts.head)) {
       $('#review-error').textContent = err.message;
@@ -1421,7 +1417,7 @@ function updateForceStartDialog() {
   }
   const preview = { ...task, ...taskValues(), status: form.elements.status.value };
   const info = forceStartInfo(preview, {
-    run: runsByTask.get(task.id), tasks, settings, runner: runnerState?.runner, conditions: runnerState?.conditions,
+    run: runsByTask.get(task.id), lastCoder: lastCoderByTask.get(task.id), tasks, settings, runner: runnerState?.runner, conditions: runnerState?.conditions,
     familyOf: (m) => (m ? quotaId(m) : 'claude'),
   });
   btn.hidden = !info;
@@ -2630,6 +2626,8 @@ async function refreshView(id) {
   allRuns = runs;
   runsByTask = new Map();
   for (const r of runs) if (!runsByTask.has(r.taskId)) runsByTask.set(r.taskId, r); // newest first
+  lastCoderByTask = new Map();
+  for (const r of runs) if ((r.kind ?? 'coder') === 'coder' && !r.forcedFrom && !lastCoderByTask.has(r.taskId)) lastCoderByTask.set(r.taskId, r);
   if (dialog.open && editingId) {
     updateLogBar();
     // A new agent started on the card (Verify after the Coder, a rework round): the Log tab follows it.

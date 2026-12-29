@@ -157,7 +157,7 @@ export function createRunner(store, {
   // a respawn in place.
   const attemptsOf = (r) => {
     const since = store.get(r.taskId)?.claimedAt ?? '';
-    return store.listRuns(r.taskId).filter((x) => kindOf(x) === kindOf(r) && (x.round ?? 1) === (r.round ?? 1) && x.startedAt >= since && !stalledStop(x)).length;
+    return store.listRuns(r.taskId).filter((x) => kindOf(x) === kindOf(r) && (x.round ?? 1) === (r.round ?? 1) && x.startedAt >= since && !stalledStop(x) && !x.forcedFrom).length;
   };
   // The owner's question when a run Drain would retry has used up its attempts (maxAttempts), else null. ended = the run's status,
   // stopReason and error as they were just saved.
@@ -297,8 +297,9 @@ export function createRunner(store, {
       const live = store.get(task.id);
       const stopReason = refused ? 'quota' : stored.stopReason;
       const giveUp = (error || mode) && gaveUp(run, { status, stopReason, error }, live);
-      if (stored.forced && !stored.pid && code === -1 && stored.forcedFromQueuedAt && !live.queuedAt) {
-        store.requeueForce(task.id, stored.forcedFromQueuedAt);
+      const forcedStates = { verifier: ['verify'], reviewer: ['pr'] }[run.kind] ?? CODING_STATES;
+      if (stored.forcedFrom && forcedStates.includes(live.status) && !live.needsInput) {
+        store.revertForce(task.id, stored.forcedFrom); // no agent ever ran: not an attempt, so no give-up HOLD either
       } else if (run.kind === 'coder' && (mode || error) && ['explore', 'plan', 'implement'].includes(live.status)) {
         if (giveUp && store.needsInput(task.id, { agentId: run.agentId, question: giveUp })) { /* on HOLD */ }
         else if ((run.round ?? 1) === 1 && !stalledStop({ status, stopReason })) store.release(task.id, run.agentId);
@@ -327,7 +328,7 @@ export function createRunner(store, {
   };
 
   // Starts one agent for a task: the brief is written beside its log and the prompt only points at it.
-  const spawnAgent = ({ task, kind, agentId, profile, worktree, model, effort, round = 1, values, forced = false, forcedFromQueuedAt = null }) => {
+  const spawnAgent = ({ task, kind, agentId, profile, worktree, model, effort, round = 1, values, forcedFrom = null }) => {
     // `claude --model gemini-…` would only fail: refuse a family the Runner cannot start (run() then gives the card back).
     assertModelReady(model);
     const runId = randomUUID();
@@ -376,7 +377,8 @@ export function createRunner(store, {
       id: runId, taskId: task.id, kind, agentId, round, pid: child.pid ?? null, stamperPid: stamper.pid, status: 'running',
       pidStart: probes.startOf(child.pid), stamperStart: probes.startOf(stamper.pid),
       model: model ?? null, effort: effort ?? null, family: familyOf(model),
-      ...(forced && { forced: true, ...(forcedFromQueuedAt && { forcedFromQueuedAt }) }),
+      // forcedFrom is kept only when no process started: finish() puts the card back there.
+      ...(forcedFrom && { forced: true, ...(!child.pid && { forcedFrom }) }),
       startedAt: nowIso(), endedAt: null, exitCode: null, signal: null, logPath, briefPath, stepIndex: null,
     });
     // A failed spawn is a recorded attempt too. Let the normal retry cap handle it.
@@ -1072,7 +1074,7 @@ export function createRunner(store, {
     tasks, repositories: store.getSettings().repositories, conditions: readConditions(store),
     activeRuns: [...activeRuns(), ...projected], usage: usage.get(), load: probes.load(), freeDiskGb: probes.freeDiskGb(), supported: SUPPORTED,
     limits: store.getSettings().limits, queueLimit: store.getSettings().queueLimit, authKeyMissing, drain, overrideHold, retry,
-    lastRunOf: (id) => store.listRuns(id).find((r) => (r.kind ?? 'coder') === 'coder') ?? null, mainRed: mainRedMap(),
+    lastRunOf: (id) => store.listRuns(id).find((r) => (r.kind ?? 'coder') === 'coder' && !r.forcedFrom) ?? null, mainRed: mainRedMap(),
     heldStep: (task) => {
       const step = heldTodoStep(task, store.getSettings().repositories[task.repository]);
       return step === 'pr' || step === 'verify' ? { ...stepAgent(task, step), last: latestRun(task.id) } : null;
@@ -1267,12 +1269,12 @@ export function createRunner(store, {
     const profile = profileOf(found);
     const agentId = cardAgent(taskId);
     const withRollback = (mutate, launch) => {
-      const snapshot = structuredClone(found);
+      const forcedFrom = structuredClone(found);
       const live = mutate();
       try {
-        return { run: launch(live) };
+        return { run: launch(live, { forcedFrom }) };
       } catch (err) {
-        store.revertForce(snapshot);
+        store.revertForce(taskId, forcedFrom);
         throw err;
       }
     };
@@ -1292,14 +1294,14 @@ export function createRunner(store, {
         }
         return withRollback(
           () => store.resumeHeld(taskId, { agentId }, Date.now(), { force: true }),
-          (task) => startReview(task, head, { forced: true }),
+          (task, force) => startReview(task, head, force),
         );
       }
       if (from === 'verify') {
         assertModelReady(found.verificationModel || DEFAULT_VERIFY[0]);
         return withRollback(
           () => store.resumeHeld(taskId, { agentId }, Date.now(), { force: true }),
-          (task) => startVerify(task, { forced: true }),
+          (task, force) => startVerify(task, force),
         );
       }
       if (from) {
@@ -1308,14 +1310,14 @@ export function createRunner(store, {
         assertModelReady(pair.model);
         return withRollback(
           () => store.resumeHeld(taskId, { agentId }, Date.now(), { force: true }),
-          (task) => spawnAgent({ task, kind: 'coder', agentId, profile, worktree: ensureWorktree(profile.path, taskId, profile), ...pair, round, forced: true, values: { rework: resumedNote(from) } }),
+          (task, force) => spawnAgent({ task, kind: 'coder', agentId, profile, worktree: ensureWorktree(profile.path, taskId, profile), ...pair, round, ...force, values: { rework: resumedNote(from) } }),
         );
       }
       assertModelReady(found.codingModel);
       const recovery = todoRecoveryNote(found, latestRun(taskId, 'coder'));
       return withRollback(
         () => store.claimById(taskId, { agentId }, Date.now(), { force: true }),
-        (task) => spawnAgent({ task, kind: 'coder', agentId, profile, worktree: ensureWorktree(profile.path, task.id, profile), model: task.codingModel, effort: task.codingEffort, forced: true, values: { rework: recovery } }),
+        (task, force) => spawnAgent({ task, kind: 'coder', agentId, profile, worktree: ensureWorktree(profile.path, task.id, profile), model: task.codingModel, effort: task.codingEffort, ...force, values: { rework: recovery } }),
       );
     }
 
@@ -1343,7 +1345,7 @@ export function createRunner(store, {
       assertModelReady(pair.model);
       return withRollback(
         () => (found.queuedAt || !found.claimedBy ? store.forceEnter(taskId, { agentId }) : found),
-        (task) => spawnAgent({ task, kind: 'coder', agentId, profile, worktree: ensureWorktree(profile.path, taskId, profile), ...pair, round, forced: true, forcedFromQueuedAt: found.queuedAt, values: { rework: note } }),
+        (task, force) => spawnAgent({ task, kind: 'coder', agentId, profile, worktree: ensureWorktree(profile.path, taskId, profile), ...pair, round, ...force, values: { rework: note } }),
       );
     }
 
@@ -1352,7 +1354,7 @@ export function createRunner(store, {
       assertModelReady(found.verificationModel || DEFAULT_VERIFY[0]);
       return withRollback(
         () => (found.queuedAt || !found.claimedBy ? store.forceEnter(taskId, { agentId }) : found),
-        (task) => startVerify(task, { forced: true, forcedFromQueuedAt: found.queuedAt }),
+        (task, force) => startVerify(task, force),
       );
     }
 
@@ -1366,7 +1368,7 @@ export function createRunner(store, {
       }
       return withRollback(
         () => (found.queuedAt ? store.forceEnter(taskId) : found),
-        (task) => startReview(task, target.head, { forced: true, forcedFromQueuedAt: found.queuedAt }),
+        (task, force) => startReview(task, target.head, force),
       );
     }
     return { error: 'Cannot force start this task in its current state', status: 409 };

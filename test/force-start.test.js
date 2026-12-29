@@ -5,12 +5,15 @@ import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { runInNewContext } from 'node:vm';
 import { createServer } from '../server.js';
 import { openStore } from '../src/store.js';
 import { createRunner } from '../src/runner.js';
 import { createScheduler } from '../src/scheduler.js';
+import { readConditions } from '../src/conditions.js';
 import { forceStartInfo, formatForceTooltip, isForceableStartError, isQueueHoldOnly } from '../public/board.js';
 import { quotaId } from '../public/control.js';
+import { changes } from '../public/edits.js';
 import { stubUsage, freshCards } from './helpers.js';
 
 const FAKE = `#!/usr/bin/env node
@@ -412,6 +415,182 @@ test('failed agent start rolls back cleanly so the card never stays holding a sl
   const r2 = await b.call('POST', `/tasks/${verBroken.id}/force-start`, {});
   assert.equal(r2.status, 500);
   assert.equal(b.store.get(verBroken.id).queuedAt, origQueuedAt, 'card remains queued and holds no verify slot');
+});
+
+// Moves a new card to the given step the way the board does; it is queued there when the state is full.
+function cardAt(b, step, fields = {}) {
+  const task = b.store.create({ title: `card at ${step}`, repository: 'org/app', priority: 'high', ...fields });
+  const agentId = `ct:${task.id.slice(0, 8)}`;
+  b.store.claimById(task.id, { agentId }, Date.now(), { force: true });
+  for (const s of ['plan', 'implement', 'verify', 'pr'].slice(0, ['explore', 'plan', 'implement', 'verify', 'pr'].indexOf(step))) assert.equal(b.store.advance(task.id, { agentId }).status, s);
+  return { id: task.id, agentId };
+}
+const until = async (ok) => {
+  for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(ok());
+};
+const removeCli = (b) => rmSync(join(b.dir, 'fake-force-sleeper.mjs'));
+const restoreCli = (b) => { writeFileSync(join(b.dir, 'fake-force-sleeper.mjs'), FAKE); chmodSync(join(b.dir, 'fake-force-sleeper.mjs'), 0o755); };
+const placeOf = (task) => Object.fromEntries(['status', 'queuedAt', 'heldFrom', 'claimedBy', 'attemptCount', 'statusHistory'].map((k) => [k, task[k]]));
+const active = (b, status) => b.store.list().filter((t) => t.status === status && !t.queuedAt).length;
+const PR = { repository: 'org/app', pullRequestNumber: 7, head: 'a'.repeat(40) };
+
+for (const step of ['implement', 'verify', 'pr']) {
+  test(`a missing agent CLI puts a force-started queued ${step} card back in its queue, and no attempt is used`, async (t) => {
+    const b = await board();
+    t.after(b.stopAll);
+    await b.call('PATCH', '/settings', { limits: { coding: 1, verify: 1, pr: 1 } });
+    await b.call('PATCH', '/claim-conditions', { maxAttempts: 2 });
+    const occupant = b.store.create({ title: 'occupant', repository: 'org/app', status: step, ...(step === 'pr' && { pullRequestNumber: 1, prFiles: ['a.js'] }) });
+    const { id, agentId } = cardAt(b, step === 'implement' ? 'verify' : step, step === 'pr' ? { pullRequestNumber: 7, prFiles: ['b.js'] } : {});
+    if (step === 'implement') {
+      const at = new Date().toISOString();
+      b.store.saveRun({ id: 'v1', taskId: id, kind: 'verifier', agentId, round: 1, status: 'exited', startedAt: at, endedAt: at, verdict: { score: 5, result: 'REWORK', findings: 'x' } });
+      b.store.rework(id, { agentId });
+    }
+    const before = placeOf(b.store.get(id));
+    assert.deepEqual([before.status, Boolean(before.queuedAt)], [step, true]);
+
+    removeCli(b);
+    for (let i = 1; i <= 2; i++) {
+      const res = await b.call('POST', `/tasks/${id}/force-start`, step === 'pr' ? PR : {});
+      assert.equal(res.status, 201);
+      await until(() => b.store.getRun(res.body.id).status === 'failed');
+      assert.deepEqual(placeOf(b.store.get(id)), before);
+      assert.equal(b.store.get(id).needsInput ?? null, null);
+      assert.equal(active(b, step), 1);
+    }
+    assert.match(b.store.get(id).lastError, /agent exited with code -1/, 'the failure stays recorded on the card');
+
+    // The slot frees: the normal rules start the card, which the two failed forces did not use up.
+    restoreCli(b);
+    b.store.delete(occupant.id);
+    b.store.promoteQueue();
+    b.runner.drain();
+    const run = b.store.listRuns(id).find((r) => r.status === 'running');
+    assert.deepEqual([b.store.get(id).queuedAt, run?.kind, run?.forced], [null, { implement: 'coder', verify: 'verifier', pr: 'reviewer' }[step], undefined]);
+  });
+}
+
+for (const step of ['implement', 'verify', 'pr']) {
+  test(`a missing agent CLI puts a force-started todo card held from ${step} back in todo with heldFrom`, async (t) => {
+    const b = await board();
+    t.after(b.stopAll);
+    await b.call('PATCH', '/settings', { limits: { coding: 1, verify: 1, pr: 1 } });
+    const { id, agentId } = cardAt(b, step, step === 'pr' ? { pullRequestNumber: 7, prFiles: ['b.js'] } : {});
+    execFileSync('git', ['worktree', 'add', '-q', '-b', `tp/${id.slice(0, 8)}`, join(b.repo, '.claude', 'worktrees', `tp-${id.slice(0, 8)}`)], { cwd: b.repo });
+    const at = new Date().toISOString();
+    b.store.saveRun({ id: 'c2', taskId: id, kind: 'coder', agentId, round: 2, status: 'exited', startedAt: at, endedAt: at });
+    if (step === 'pr') b.store.saveRun({ id: 'r1', taskId: id, kind: 'reviewer', agentId: 'reviewer:1', round: 2, status: 'running', startedAt: at });
+    assert.ok(b.store.needsInput(id, { agentId: step === 'pr' ? 'reviewer:1' : agentId, question: 'ok?' }));
+    if (step === 'pr') b.store.saveRun({ ...b.store.getRun('r1'), status: 'exited', endedAt: at });
+    b.store.update(id, { description: 'yes' });
+    b.store.create({ title: 'occupant', repository: 'org/app', status: step, ...(step === 'pr' && { pullRequestNumber: 1, prFiles: ['a.js'] }) });
+    const before = placeOf(b.store.get(id));
+    assert.deepEqual([before.status, before.heldFrom], ['todo', step]);
+
+    removeCli(b);
+    const res = await b.call('POST', `/tasks/${id}/force-start`, {});
+    assert.deepEqual([res.status, res.body.kind], [201, { implement: 'coder', verify: 'verifier', pr: 'reviewer' }[step]]);
+    await until(() => b.store.getRun(res.body.id).status === 'failed');
+    assert.deepEqual(placeOf(b.store.get(id)), before);
+    assert.equal(active(b, step), 1);
+    assert.equal(b.runner.evaluate().skipped.find((s) => s.id === id)?.reason === 'LAST-RUN-FAILED', false, 'the force that never ran does not block Drain');
+  });
+}
+
+test('the task dialog Force start survives a check-up heartbeat and still refuses a real change', async (t) => {
+  const b = await board();
+  t.after(b.stopAll);
+  await b.call('PATCH', '/settings', { limits: { verify: 1 } });
+  b.store.create({ title: 'occupant', repository: 'org/app', status: 'verify' });
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const force = async (id, opened) => {
+    const shown = Object.fromEntries(['title', 'priority', 'description', 'codingModel', 'status'].map((f) => [f, opened[f] ?? '']));
+    const error = {};
+    const context = {
+      form: { reportValidity: () => true, elements: { status: { value: shown.status } } }, dialog: { open: true }, editingId: id, tasks: [opened],
+      originalTask: { ...shown }, initialValues: { ...shown }, taskValues: () => ({ ...shown }), changes, runsByTask: new Map(), openedAt: opened.updatedAt,
+      $: (s) => (s === '#form-error' ? error : {}), updateStartLabel() {}, clearDraft() {}, showToast() {}, load() {}, loadRunner() {}, openLog() {},
+      isQueueHoldOnly, isForceableStartError, formatForceTooltip,
+      api: async (method, path, body) => {
+        const res = await b.call(method, path, structuredClone(body));
+        if (res.status >= 400) throw Object.assign(new Error(res.body.error), { data: res.body });
+        return res.body;
+      },
+    };
+    await runInNewContext(
+      app.slice(app.indexOf('async function agentAction'), app.indexOf('// A Stop'))
+      + app.slice(app.indexOf('async function saveEdits'), app.indexOf('let openedAt;'))
+      + "\nagentAction('force-start', editingId, { fromDialog: true })", context);
+    return error.textContent;
+  };
+
+  const { id } = cardAt(b, 'verify');
+  const opened = b.store.get(id);
+  await new Promise((r) => setTimeout(r, 5));
+  b.runner.tick();
+  assert.notEqual(b.store.get(id).updatedAt, opened.updatedAt, 'the check-up touched the queued card');
+  assert.equal(await force(id, opened), '');
+  assert.deepEqual([b.store.get(id).queuedAt, b.store.listRuns(id)[0]?.kind], [null, 'verifier']);
+
+  const other = cardAt(b, 'verify');
+  const stale = b.store.get(other.id);
+  b.store.update(other.id, { title: 'renamed elsewhere' });
+  assert.match(await force(other.id, stale), /changed elsewhere/);
+  assert.equal(b.store.listRuns(other.id).length, 0);
+});
+
+test('the Force start button follows what Start and Run really refuse: LAST-RUN-FAILED on todo, no family limit on rework', async (t) => {
+  let percent = 10;
+  const usage = { get: () => ({ cards: [{ id: 'claude', fiveHour: { percent }, sevenDay: { percent: 0 }, readAt: new Date().toISOString() }] }), refresh() {}, pending: () => null };
+  const b = await board({ usage });
+  t.after(b.stopAll);
+  const info = (id) => {
+    const runs = b.store.listRuns(id);
+    return forceStartInfo(b.store.get(id), { run: runs[0], lastCoder: runs.find((r) => r.kind === 'coder'), tasks: b.store.list(), settings: b.store.getSettings(), runner: b.runner.status(), conditions: readConditions(b.store) });
+  };
+
+  // The rule matches Start for every kind of ended Coder run, with attempts left, used up and with no auto-retry.
+  for (const maxAttempts of [2, null]) {
+    await b.call('PATCH', '/claim-conditions', { maxAttempts });
+    for (const last of [{ status: 'failed', round: 1 }, { status: 'failed', round: 2 }, { status: 'stopped', round: 1 }, { status: 'stopped', round: 1, stopReason: 'quota' }, { status: 'exited', round: 1 }]) {
+      for (const attempts of [0, 2]) {
+        const { id, agentId } = cardAt(b, 'explore');
+        b.store.release(id, agentId);
+        if (attempts === 2) { b.store.claimById(id, { agentId }); b.store.release(id, agentId); }
+        const started = new Date().toISOString();
+        b.store.saveRun({ id: `run-${id}`, taskId: id, kind: 'coder', startedAt: started, endedAt: started, ...last });
+        const shown = Boolean(info(id)?.reasons.includes('LAST-RUN-FAILED'));
+        const refused = b.runner.evaluate([b.store.get(id)], { drain: false }).skipped.some((s) => s.reason === 'LAST-RUN-FAILED');
+        assert.equal(shown, refused, JSON.stringify({ maxAttempts, last, attempts }));
+        if (last.round === 2 && attempts === 2) {
+          const res = await b.call('POST', `/tasks/${id}/start`, {});
+          assert.deepEqual([res.status, isForceableStartError(res.body, b.store.get(id)), shown], [409, true, true]);
+        }
+        b.store.delete(id);
+      }
+    }
+  }
+
+  // A rework card at 85% quota and at the family cap: Run is accepted, so there is no button.
+  const rework = () => {
+    const { id, agentId } = cardAt(b, 'verify');
+    const at = new Date().toISOString();
+    b.store.saveRun({ id: `ver-${id}`, taskId: id, kind: 'verifier', agentId, round: 1, status: 'exited', startedAt: at, endedAt: at, verdict: { score: 5, result: 'REWORK', findings: 'x' } });
+    b.store.rework(id, { agentId });
+    return id;
+  };
+  const first = rework();
+  const second = rework();
+  await b.call('PATCH', '/claim-conditions', { maxParallel: 1, familyCaps: { claude: 0 } });
+  percent = 85;
+  assert.equal(b.store.get(first).queuedAt, null);
+  assert.equal(info(first), null);
+  assert.equal((await b.call('POST', `/tasks/${first}/run`, {})).status, 201);
+  // That Coder fills maxParallel: now Run is refused and the button shows, for that reason only.
+  assert.equal((await b.call('POST', `/tasks/${second}/run`, {})).status, 409);
+  assert.deepEqual(info(second)?.reasons, ['MAX-PARALLEL']);
 });
 
 test('force-start applies to one step only (next full state queues normally), quotaGuard skips forced high runs, and Drain/dry-run never force', async (t) => {

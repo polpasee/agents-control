@@ -342,6 +342,9 @@ export function openStore(path) {
   const newestFirst = (runs) => runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const allRuns = () => newestFirst(selectRuns.all().map(readRun));
 
+  // What a forced start (claimById, resumeHeld, forceEnter, then clearHeld) changes on a card; revertForce puts it back.
+  const FORCE_FIELDS = ['status', 'queuedAt', 'heldFrom', 'claimedBy', 'claimedAt', 'leaseUntil', 'attemptCount', 'reviewScore', 'reviewerDefects', 'prFiles', 'statusHistory'];
+
   const book = (task, agentId, leaseSeconds, now, force = false) => {
     if (!force) {
       assertQueueRoom();
@@ -580,20 +583,12 @@ export function openStore(path) {
       return save(task);
     },
 
-    // Roll back a force-start state change if worktree setup or spawn throws before an agent starts.
-    revertForce(snapshot) {
-      if (!snapshot?.id) return null;
-      save(structuredClone(snapshot));
-      promote();
-      return get(snapshot.id);
-    },
-
-    // Restore a queued card if a forced spawn failed asynchronously before a child process existed.
-    requeueForce(id, queuedAt) {
+    // A forced start whose agent never started: put the card back where it was (from = the card before the force).
+    // Only the fields a force changes are restored, so the tokens and error recorded since then stay.
+    revertForce(id, from) {
       const task = get(id);
-      if (!task || task.queuedAt || !queuedAt) return null;
-      task.queuedAt = queuedAt;
-      if (task.statusHistory.at(-1)) delete task.statusHistory.at(-1).queuedUntil;
+      if (!task) return null;
+      for (const key of FORCE_FIELDS) task[key] = from[key];
       save(task);
       promote();
       return get(id);
