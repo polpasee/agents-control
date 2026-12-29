@@ -441,15 +441,22 @@ export function createServer(store, usage, prs, runner, scheduler, lan) {
       }
       if (resource === 'tasks' && sub === 'review-target' && req.method === 'GET') {
         if (!runner) return send(res, 501, { error: 'runner is not enabled' });
-        const target = runner.reviewTarget(id);
+        const target = runner.reviewTarget(id, { force: searchParams.get('force') === '1' });
         if (target === null) return send(res, 404, { error: 'not found' });
         res.setHeader('Cache-Control', 'no-store');
         return target ? send(res, 200, target) : send(res, 409, { error: 'Cannot verify an open, ready PR. Refresh the card and check GitHub access.' });
       }
-      if (resource === 'tasks' && ['run', 'start', 'verify', 'verdict', 'findings', 'rework', 'stop', 'pause', 'resume', 'review', 'cleanup'].includes(sub) && req.method === 'POST') {
+      if (resource === 'tasks' && ['run', 'start', 'force-start', 'verify', 'verdict', 'findings', 'rework', 'stop', 'pause', 'resume', 'review', 'cleanup'].includes(sub) && req.method === 'POST') {
         if (!runner) return send(res, 501, { error: 'runner is not enabled' });
         // The JSON content-type gate: a cross-origin page cannot send it without a preflight.
         const body = await readJson(req);
+        if (sub === 'force-start') {
+          checkExpected(store.get(id), body?.expected);
+          const out = runner.forceStart(id, body);
+          if (out === null) return send(res, 404, { error: 'not found' });
+          if (out.error) return send(res, out.status ?? 409, { error: out.error });
+          return send(res, 201, out.run);
+        }
         let requested = sub === 'run' && store.get(id);
         if (requested) checkExpected(requested, body?.expected);
         if (requested && requested.status !== 'todo') {

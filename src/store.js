@@ -342,9 +342,14 @@ export function openStore(path) {
   const newestFirst = (runs) => runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const allRuns = () => newestFirst(selectRuns.all().map(readRun));
 
-  const book = (task, agentId, leaseSeconds, now) => {
-    assertQueueRoom();
-    assertRoom('explore');
+  // What a forced start (claimById, resumeHeld, forceEnter, then clearHeld) changes on a card; revertForce puts it back.
+  const FORCE_FIELDS = ['status', 'queuedAt', 'heldFrom', 'claimedBy', 'claimedAt', 'leaseUntil', 'attemptCount', 'reviewScore', 'reviewerDefects', 'prFiles', 'statusHistory'];
+
+  const book = (task, agentId, leaseSeconds, now, force = false) => {
+    if (!force) {
+      assertQueueRoom();
+      assertRoom('explore');
+    }
     task.status = 'explore';
     task.heldFrom = null;
     task.attemptCount = (task.attemptCount ?? 0) + 1;
@@ -543,15 +548,15 @@ export function openStore(path) {
     // its attempts, score and PR. When that state is full the card is claimed queued there (queuedAt).
     // The marker stays until the Runner starts its step. null: no such task; false: not a todo card held from a
     // working state, or still on HOLD.
-    resumeHeld(id, input, now = Date.now()) {
+    resumeHeld(id, input, now = Date.now(), { force = false } = {}) {
       const { agentId, leaseSeconds } = pickClaimFields(input);
       releaseExpired(now);
       const task = get(id);
       if (!task) return null;
       const from = task.heldFrom;
       if (task.status !== 'todo' || task.needsInput || !LIMITED_STATES.includes(from)) return false;
-      assertQueueRoom();
-      const queued = !takesSlot(task, from, now);
+      if (!force) assertQueueRoom();
+      const queued = force ? false : !takesSlot(task, from, now);
       task.status = from;
       task.queuedAt = queued ? new Date(now).toISOString() : null;
       task.claimedBy = agentId;
@@ -559,6 +564,34 @@ export function openStore(path) {
       task.leaseUntil = new Date(now + leaseSeconds * 1000).toISOString();
       task.statusHistory.push({ status: from, at: task.claimedAt });
       return save(task);
+    },
+
+    // Force-start helper: take a slot in the card's current working state immediately, bypassing slot limits,
+    // entry gate and PR overlap without evicting active cards. Never exposed to Drain.
+    forceEnter(id, input = null, now = Date.now()) {
+      const task = get(id);
+      if (!task) return null;
+      unqueue(task, now);
+      if (input) {
+        const { agentId, leaseSeconds } = pickClaimFields(input);
+        if (!task.claimedBy) {
+          task.claimedBy = agentId;
+          task.claimedAt = new Date(now).toISOString();
+        }
+        task.leaseUntil = new Date(now + leaseSeconds * 1000).toISOString();
+      }
+      return save(task);
+    },
+
+    // A forced start whose agent never started: put the card back where it was (from = the card before the force).
+    // Only the fields a force changes are restored, so the tokens and error recorded since then stay.
+    revertForce(id, from) {
+      const task = get(id);
+      if (!task) return null;
+      for (const key of FORCE_FIELDS) task[key] = from[key];
+      save(task);
+      promote();
+      return get(id);
     },
 
     // Consume the resume marker when the Runner records an attempt at the held step.
@@ -575,12 +608,12 @@ export function openStore(path) {
     promoteQueue: () => promote(),
 
     // Books one named todo. null: no such task; false: it is not todo or needs input.
-    claimById(id, input, now = Date.now()) {
+    claimById(id, input, now = Date.now(), { force = false } = {}) {
       const { agentId, leaseSeconds } = pickClaimFields(input);
       releaseExpired(now);
       const task = get(id);
       if (!task) return null;
-      return task.status === 'todo' && !task.needsInput ? book(task, agentId, leaseSeconds, now) : false;
+      return task.status === 'todo' && !task.needsInput ? book(task, agentId, leaseSeconds, now, force) : false;
     },
 
     // The holder of a claim gives the card back to todo (a stopped or failed run). null: no such task;

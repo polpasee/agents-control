@@ -81,6 +81,7 @@ test('the dialog saves before Start, stops on failed save and keeps the saved ve
     form: { reportValidity: () => true, elements: { status: { value: 'todo' } } }, dialog: { open: true }, editingId: 'demo',
     originalTask: original, initialValues: original, taskValues: () => edited, changes,
     $: () => ({}), updateStartLabel() {}, clearDraft() {}, showToast() {}, isQueueHoldOnly: () => true,
+    tasks: [], isForceableStartError: () => false, formatForceTooltip: () => '',
     api: async (method, path, body) => {
       calls.push([method, path, structuredClone(body)]);
       if (calls.length === 1 || method === 'POST') throw new Error('Blocked');
