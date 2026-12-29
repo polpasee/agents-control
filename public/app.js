@@ -28,6 +28,7 @@ const deleteBtn = $('#delete-task');
 
 let meta;
 let tasks = [];
+let tasksLoaded = false;
 let settings = { limits: {}, models: {}, authModes: {}, queueLimit: null, repositories: {} };
 let usageData = { cards: [] };
 let editingId = null;
@@ -2530,16 +2531,18 @@ async function load() {
 async function refreshView(id) {
   if (currentView() === 'setting') {
     if (!settingsForm.inert && dirtyNotice.hidden && (settingsReload || settingsUnavailable)) await fillSettings();
-    const usage = await api('GET', '/usage');
+    const [usage, latest] = await Promise.all([api('GET', '/usage'), api('GET', '/tasks')]);
     if (id !== refreshId) return;
-    usageData = usage;
+    [usageData, tasks, tasksLoaded] = [usage, latest, true];
+    if (runnerState) renderRunner();
     renderUsage(usageData);
     return;
   }
   if (currentView() === 'performance') {
-    const [perf, prs, usage] = await Promise.all([api('GET', `/performance?range=${perfRange}`), meta.runnerEnabled ? api('GET', `/prs-per-day?range=${perfRange}`) : null, api('GET', '/usage')]);
+    const [perf, prs, usage, latest] = await Promise.all([api('GET', `/performance?range=${perfRange}`), meta.runnerEnabled ? api('GET', `/prs-per-day?range=${perfRange}`) : null, api('GET', '/usage'), api('GET', '/tasks')]);
     if (id !== refreshId) return;
-    [perfData, prsData, usageData] = [perf, prs, usage];
+    [perfData, prsData, usageData, tasks, tasksLoaded] = [perf, prs, usage, latest, true];
+    if (runnerState) renderRunner();
     renderUsage(usageData);
     renderKpis(perfData.kpis, prsData, perfData.rows);
     renderTrends(perfData.trends);
@@ -2553,6 +2556,7 @@ async function refreshView(id) {
   const boardChanged = tasks !== result[0] || settings !== result[2] || allRuns !== result[3];
   let runs;
   [tasks, usageData, settings, runs] = result;
+  tasksLoaded = true;
   allRuns = runs;
   runsByTask = new Map();
   for (const r of runs) if (!runsByTask.has(r.taskId)) runsByTask.set(r.taskId, r); // newest first
@@ -2564,6 +2568,7 @@ async function refreshView(id) {
   $('#repo-names').innerHTML = Object.keys(settings.repositories).map((name) => `<option value="${esc(name)}">`).join('');
   if (boardChanged || boardNeedsRedraw) {
     renderBoard();
+    if (runnerState) renderRunner();
     boardNeedsRedraw = false;
   }
   renderUsage(usageData);
@@ -2726,8 +2731,26 @@ function renderRunner() {
         <span>Load-AVG<small>${maxLoad === null ? 'no limit' : `max ${maxLoad}`}</small></span>
       </div>`;
   }
+  const activeStates = new Set(['explore', 'plan', 'implement', 'verify', 'pr']);
+  let activeTasks = 0, totalTasks = 0;
+  for (const t of tasks) {
+    if (t.status === 'done') continue;
+    totalTasks++;
+    if (activeStates.has(t.status) && !t.queuedAt) activeTasks++;
+  }
+  const taskFrac = totalTasks > 0 ? Math.min(1, activeTasks / totalTasks) : 0;
+  const taskTitle = tasksLoaded ? `${activeTasks} active of ${totalTasks} open task${totalTasks === 1 ? '' : 's'}` : 'Tasks not loaded yet';
+  const taskDonut = `
+      <div class="cr-timer" data-job="task" title="${esc(taskTitle)}">
+        <svg viewBox="0 0 60 60" aria-hidden="true">
+          <circle class="track" cx="30" cy="30" r="${R}"/>
+          ${taskFrac > 0 ? `<circle class="arc" cx="30" cy="30" r="${R}" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - taskFrac)}"/>` : ''}
+          <text x="30" y="34">${tasksLoaded ? activeTasks : '—'}</text>
+        </svg>
+        <span>Task<small>Total ${tasksLoaded ? totalTasks : '—'}</small></span>
+      </div>`;
   const restoreFocus = document.activeElement?.matches(drainButton);
-  box.innerHTML = `${loadDonut}${donut('checkup', 'Check-up')}${donut('drain', 'Drain-Task')}`;
+  box.innerHTML = `${loadDonut}${donut('checkup', 'Check-up')}${donut('drain', 'Drain-Task')}${taskDonut}`;
   if (document.body?.classList.contains('read-only')) box.querySelector(drainButton).disabled = true;
   if (restoreFocus) box.querySelector(drainButton)?.focus();
   renderCheckup(s, runnerState.conditions, nowMs, r);

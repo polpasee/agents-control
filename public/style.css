@@ -675,6 +675,7 @@ button.cr-timer { padding: 0; border: 0; background: none; font: inherit; text-a
 .cr-timer .track { fill: none; stroke: rgba(255, 255, 255, 0.08); stroke-width: 5; }
 .cr-timer .arc { fill: none; stroke: var(--lime); stroke-width: 5; stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
 .cr-timer[data-job="drain"] .arc { stroke: var(--blue); }
+.cr-timer[data-job="task"] .arc { stroke: var(--cyan); }
 .cr-timer[data-load-color="green"] .arc { stroke: var(--green); }
 .cr-timer[data-load-color="amber"] .arc { stroke: var(--amber); }
 .cr-timer[data-load-color="red"] .arc { stroke: var(--red); }
@@ -917,10 +918,10 @@ button.cr-timer { padding: 0; border: 0; background: none; font: inherit; text-a
   .tab { padding: 8px 4px; white-space: nowrap; }
   .toolbar-left, .cr-timers { width: 100%; }
   .cr-timers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px 4px; }
-  .cr-timer { gap: 4px; }
+  .cr-timer, button.cr-timer { flex-direction: column; text-align: center; gap: 4px; min-width: 0; }
   .cr-timer svg { width: 32px; height: 32px; flex: none; }
   .cr-timer text { font-size: 12px; }
-  .cr-timer > span { white-space: nowrap; font-size: 11px; }
+  .cr-timer > span { white-space: nowrap; font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .cr-timer small { font-size: 11px; }
   .usage-title span { display: inline; margin: 0 0 0 6px; }
   .board { grid-template-columns: repeat(5, 95%); scroll-snap-type: x mandatory; scroll-padding-left: 24px; }
@@ -929,7 +930,6 @@ button.cr-timer { padding: 0; border: 0; background: none; font: inherit; text-a
   .usage-card { gap: 6px; padding: 6px; }
 }
 @media (max-width: 360px) {
-  .cr-timer { flex-direction: column; text-align: center; }
   .brand .eyebrow { font-size: 8px; }
   .usage-vendor svg { width: 20px; height: 20px; }
   .usage-card { gap: 4px; padding: 5px 4px; }

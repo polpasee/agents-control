@@ -17,7 +17,7 @@ test('interval label drops zero seconds and zero minutes', () => {
   assert.equal(fmtEvery(5400), '1h 30m');
 });
 
-function renderTimers(load, maxLoad, enabled = true) {
+function renderTimers(load, maxLoad, enabled = true, tasks = [], tasksLoaded = true) {
   const box = {};
   const checkup = {};
   const scheduler = {
@@ -26,6 +26,7 @@ function renderTimers(load, maxLoad, enabled = true) {
   };
   runInNewContext(`${render}\nrenderRunner();`, {
     runnerState: { scheduler, runner: { enabled, running: 1, load, maxLoad }, fetchedAt: Date.now() },
+    tasks, tasksLoaded,
     drainButton: 'button[data-job="drain"]',
     document: { activeElement: null },
     $: (selector) => (selector === '#cr-timers' ? box : checkup),
@@ -35,12 +36,12 @@ function renderTimers(load, maxLoad, enabled = true) {
   return box.innerHTML;
 }
 
-test('Control Room shows Load-AVG before Check-up and Drain and scales it with the current limit', () => {
+test('Control Room shows Load-AVG before Check-up, Drain-Task and Task and scales Load-AVG with the current limit', () => {
   const html = renderTimers(7.42, 10);
-  assert.match(html, />Load-AVG<[\s\S]*>Check-up<[\s\S]*>Drain-Task</);
+  assert.match(html, />Load-AVG<[\s\S]*>Check-up<[\s\S]*>Drain-Task<[\s\S]*>Task</);
   const disabledHtml = renderTimers(7.42, 10, false);
   assert.equal(disabledHtml.includes('Load-AVG'), false);
-  assert.match(disabledHtml, />Check-up<[\s\S]*>Drain-Task</);
+  assert.match(disabledHtml, />Check-up<[\s\S]*>Drain-Task<[\s\S]*>Task</);
   assert.equal(html.includes('cr-timer-run'), false);
   assert.equal(/running|paused/.test(html), false);
   assert.match(html, /title="1-min load 7\.42 of max 10 \(LOAD-HIGH above 10\)"/);
@@ -72,6 +73,114 @@ test('Control Room shows the measured load on an empty ring when the limit is of
   assert.match(donut, /<small>no limit<\/small>/);
 });
 
+test('Control Room shows the Task ring with active over open tasks across all repositories', () => {
+  const sample = [
+    { status: 'todo', queuedAt: null, repository: 'acme/alpha' },
+    { status: 'todo', queuedAt: null, description: 'HOLD: wait for owner', repository: 'acme/beta' },
+    { status: 'explore', queuedAt: null, repository: 'acme/alpha' },
+    { status: 'plan', queuedAt: null, repository: 'acme/beta' },
+    { status: 'implement', queuedAt: null, repository: 'acme/alpha' },
+    { status: 'verify', queuedAt: null, repository: 'acme/beta' },
+    { status: 'pr', queuedAt: null, repository: 'acme/alpha' },
+    { status: 'implement', queuedAt: '2026-01-01T00:00:00Z', repository: 'acme/alpha' },
+    { status: 'pr', queuedAt: '2026-01-01T00:01:00Z', repository: 'acme/beta' },
+    { status: 'done', queuedAt: null, repository: 'acme/alpha' },
+    { status: 'done', queuedAt: null, repository: 'acme/beta' },
+  ];
+  // 5 active (explore, plan, implement, verify, pr without queuedAt) out of 9 open (excludes 2 done).
+  for (const enabled of [true, false]) {
+    const html = renderTimers(4, 10, enabled, sample);
+    const donut = html.match(/<div class="cr-timer" data-job="task"[\s\S]*?<\/div>/)?.[0];
+    assert.ok(donut);
+    assert.match(donut, /title="5 active of 9 open tasks"/);
+    assert.match(donut, /<text[^>]*>5<\/text>/);
+    assert.match(donut, /<span>Task<small>Total 9<\/small><\/span>/);
+    const [, circumference, offset] = donut.match(/stroke-dasharray="([\d.]+)" stroke-dashoffset="([\d.]+)"/);
+    assert.ok(Math.abs(1 - offset / circumference - 5 / 9) < 1e-9);
+    assert.equal((html.match(/<button\b/g) ?? []).length, 1);
+  }
+});
+
+test('Control Room shows an empty Task ring when total is 0 or no task is active', () => {
+  for (const list of [[], [{ status: 'done', queuedAt: null }]]) {
+    const donut = renderTimers(4, 10, true, list).match(/<div class="cr-timer" data-job="task"[\s\S]*?<\/div>/)?.[0];
+    assert.ok(donut);
+    assert.match(donut, /class="track"/);
+    assert.equal(donut.includes('class="arc"'), false);
+    assert.match(donut, /title="0 active of 0 open tasks"/);
+    assert.match(donut, /<text[^>]*>0<\/text>/);
+    assert.match(donut, /<span>Task<small>Total 0<\/small><\/span>/);
+  }
+
+  const queuedOnly = renderTimers(4, 10, true, [
+    { status: 'todo', queuedAt: null },
+    { status: 'verify', queuedAt: '2026-01-01T00:00:00Z' },
+  ]).match(/<div class="cr-timer" data-job="task"[\s\S]*?<\/div>/)?.[0];
+  assert.ok(queuedOnly);
+  assert.equal(queuedOnly.includes('class="arc"'), false);
+  assert.match(queuedOnly, /title="0 active of 2 open tasks"/);
+  assert.match(queuedOnly, /<text[^>]*>0<\/text>/);
+  assert.match(queuedOnly, /<span>Task<small>Total 2<\/small><\/span>/);
+});
+
+test('Task ring shows a dash until tasks have loaded', () => {
+  const donut = renderTimers(4, 10, true, [], false).match(/<div class="cr-timer" data-job="task"[\s\S]*?<\/div>/)?.[0];
+  assert.ok(donut);
+  assert.equal(donut.includes('class="arc"'), false);
+  assert.match(donut, /title="Tasks not loaded yet"/);
+  assert.match(donut, /<text[^>]*>—<\/text>/);
+  assert.match(donut, /<span>Task<small>Total —<\/small><\/span>/);
+});
+
+for (const view of ['setting', 'performance']) {
+  test(`refreshView on ${view} loads tasks and keeps the Task ring current`, async () => {
+    const elements = {};
+    const requests = [];
+    let board = [
+      ...['explore', 'plan', 'implement', 'verify', 'todo', 'todo'].map((status) => ({ status, queuedAt: null })),
+      { status: 'pr', queuedAt: '2026-01-01T00:00:00Z' },
+      { status: 'done', queuedAt: null },
+    ];
+    const noop = () => {};
+    const context = {
+      tasks: [], tasksLoaded: false, usageData: null, refreshId: 1, perfRange: 'all', perfData: null, prsData: null,
+      meta: { runnerEnabled: true }, currentView: () => view,
+      settingsForm: { inert: false }, dirtyNotice: { hidden: true }, settingsReload: false, settingsUnavailable: false,
+      renderUsage: noop, renderKpis: noop, renderTrends: noop, renderChart: noop, renderPrsChart: noop, renderPerfTable: noop,
+      document: { activeElement: null },
+      $: (selector) => (elements[selector] ??= { addEventListener: noop }),
+      esc: (text) => text, fmtDur: (ms) => `${ms / 1000}s`, fmtEvery: (sec) => `${sec}s`,
+      api: async (method, path) => {
+        requests.push(`${method} ${path}`);
+        return path === '/tasks' ? board : {};
+      },
+    };
+    // runnerState is declared inside the sliced source, so it is set from there.
+    const { refreshView, renderRunner } = runInNewContext(`${app.slice(app.indexOf('async function refreshView('), app.indexOf('\nasync function initialize()'))}
+      runnerState = { scheduler: { now: '2026-01-01T00:00:00Z', jobs: { checkup: { intervalSec: 600 }, drain: { intervalSec: 60 } } },
+        runner: { enabled: false }, fetchedAt: Date.now() };
+      ({ refreshView, renderRunner })`, context);
+    const ring = () => elements['#cr-timers'].innerHTML.match(/data-job="task"[\s\S]*?<\/div>/)[0];
+
+    renderRunner();
+    assert.match(ring(), /<text[^>]*>—<\/text>/);
+    await refreshView(1);
+    assert.match(ring(), /title="4 active of 7 open tasks"/);
+    assert.match(ring(), /<text[^>]*>4<\/text>[\s\S]*Total 7</);
+    assert.equal(requests.filter((r) => r === 'GET /tasks').length, 1);
+
+    board = board.slice(1);
+    await refreshView(1);
+    assert.match(ring(), /title="3 active of 6 open tasks"/);
+
+    // A response for a refresh that has been replaced is dropped.
+    board = [];
+    await refreshView(0);
+    assert.match(ring(), /title="3 active of 6 open tasks"/);
+    assert.equal(context.tasks.length, 7);
+  });
+}
+
 test('only Drain is a button and advertises the action and dialog', () => {
   const html = renderTimers(7.42, 10);
   assert.match(html, /<button type="button" aria-haspopup="dialog" class="cr-timer" data-job="drain"/);
@@ -93,6 +202,7 @@ test('Check-up card shows the scheduler job and the quota stop limit', () => {
     runnerState: { scheduler, runner: { enabled: true, running: 2, paused: 1, codingRunning: 3, load: 10.44, freeDiskGb: 25.14 },
       conditions: { quotaStopPercent: 95, order: 'priority', minPriority: null, repositories: null, maxParallel: 4, maxLoad: 30, minFreeDiskGb: 5,
         quotaMaxPercent: null, familyCaps: { codex: 2 }, passScore: 8, maxRounds: 5, testWorkers: 6, mathThreads: 4, agentNice: 10 }, fetchedAt: 0 },
+    tasks: [], tasksLoaded: true,
     Date: class extends Date { static now() { return 0; } },
     drainButton: 'button[data-job="drain"]', document: { activeElement: null },
     $: (selector) => (selector === '#cr-timers' ? {} : checkup), esc: (t) => t, fmtDur: (ms) => `${ms / 1000}s`, fmtEvery: (sec) => `${sec}s`,
@@ -144,6 +254,7 @@ function setupDrain(patch) {
       runner: { enabled: false, running: 0 },
       fetchedAt: 0,
     },
+    tasks: [], tasksLoaded: true,
     Date: class extends Date { static now() { return 0; } },
     document: { activeElement: null },
     $: (selector) => elements[selector.slice(1)],
@@ -237,12 +348,14 @@ test('Drain keeps PATCH errors in the dialog and prevents duplicate submissions'
 test('desktop: toolbar timers are equal-width columns so donut spacing is even', () => {
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   assert.match(css, /\.cr-timers \{[^}]*display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: max-content/);
+  assert.match(css, /\.cr-timer\[data-job="task"\] \.arc \{ stroke: var\(--cyan\); \}/);
 });
 
-test('phone media query: 3 timers in one row, one-line Token Checkup title, ~95% Kanban columns', () => {
+test('phone media query: 4 timers in one row, one-line Token Checkup title, ~95% Kanban columns', () => {
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   const phone = css.slice(css.lastIndexOf('@media (max-width: 620px)'));
   assert.match(phone, /\.cr-timers \{[^}]*grid-auto-flow: column; grid-auto-columns: minmax\(0, 1fr\)/);
+  assert.match(phone, /\.cr-timer, button\.cr-timer \{[^}]*flex-direction: column; text-align: center;/);
   const css0 = css.slice(0, css.lastIndexOf('@media (max-width: 620px)'));
   assert.doesNotMatch(css0, /\.toolbar-left[^{]*\{[^}]*(grid-auto|flex: 1 1 0|width: 100%)/);
   assert.match(phone, /\.usage-title span \{ display: inline;/);
