@@ -1063,7 +1063,8 @@ export function createRunner(store, {
     return evaluate([], { drain: false }).blockers;
   };
 
-  // Share one Token Checkup and retry backoff across the claim and Run paths.
+  // Starts (or joins) a Token Checkup and returns its promise; null = one was asked for lately. The claim and Run paths share it and its
+  // backoff (30 s, doubling to 15 min), so a reader that keeps failing is not run every tick.
   let quotaAsked = 0;
   let quotaBackoff = 30_000;
   const unreadQuota = (s) => (s?.reason === 'QUOTA-UNKNOWN' || s?.reason === 'QUOTA-STALE') && s.listed !== false;
@@ -1076,7 +1077,11 @@ export function createRunner(store, {
     return Promise.resolve(usage.refresh()).catch(() => {});
   };
 
-  // Drain keeps going while Token Checkup runs. Dry-run and Start await the same checkup.
+  // Fail closed: a todo card whose family has no fresh quota reading is not claimed. When one is missing or stale this asks for a
+  // Token Checkup; null = every reading a todo card needs is fresh (which resets the backoff), or one was asked for lately.
+  // Drain does not wait for it (its tick is sync): the card waits one tick. The dry-run and Start routes await it.
+  // Only a card that is passed over for QUOTA-UNKNOWN / QUOTA-STALE asks for it (not a HOLD, failed or Critical card, nor a family
+  // with no Token Checkup: no refresh reads those). Run on a promoted review or verify hold asks through refreshRunQuota instead.
   const refreshIfStale = (tasks = store.list(), retry = false) => {
     const cards = usage.get()?.cards ?? [];
     const waiting = tasks.some((t) => {
