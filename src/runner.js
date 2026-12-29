@@ -437,6 +437,9 @@ export function createRunner(store, {
   // A card the owner answered after a HOLD that resumed queued into a full state, now promoted: its held step is due.
   const heldPromoted = (task) => task.heldFrom && task.status === task.heldFrom && !task.queuedAt && task.claimedBy === cardAgent(task.id)
     && !activeRunOf(task.id);
+  const heldTodoStep = (task, profile) => task.status === 'todo' && !task.needsInput && task.heldFrom
+    && (task.heldFrom !== 'pr' || task.pullRequestNumber) && profile && existsSync(worktreeOf(profile.path, task.id).dir)
+    ? task.heldFrom : null;
   const reviewMayRun = (task) => {
     const last = latestRun(task.id, 'reviewer');
     return !last?.pendingMerge && (!['failed', 'stopped'].includes(last?.status) || retryDue(last, task));
@@ -455,8 +458,8 @@ export function createRunner(store, {
     // its PR): Step 5 reviewer, Step 4 Verifier, or the Coder at its state and round. Without them it starts at Step 1.
     // A card that resumed into a full state waits there queued (heldFrom kept) and starts its step once promoted.
     const promoted = heldPromoted(found);
-    const from = promoted ? found.heldFrom : found.status === 'todo' && !found.needsInput && found.heldFrom;
-    if (promoted || (from && existsSync(worktreeOf(profile.path, taskId).dir) && (from !== 'pr' || found.pullRequestNumber))) {
+    const from = promoted ? found.heldFrom : heldTodoStep(found, profile);
+    if (from) {
       const task = promoted ? found : store.resumeHeld(taskId, { agentId });
       if (!task || task.queuedAt) return task;
       if (from === 'pr') return review(taskId, expectedReview);
@@ -1046,6 +1049,10 @@ export function createRunner(store, {
     activeRuns: [...activeRuns(), ...projected], usage: usage.get(), load: probes.load(), freeDiskGb: probes.freeDiskGb(), supported: SUPPORTED,
     limits: store.getSettings().limits, queueLimit: store.getSettings().queueLimit, authKeyMissing, drain, overrideHold, retry,
     lastRunOf: (id) => store.listRuns(id).find((r) => (r.kind ?? 'coder') === 'coder') ?? null, mainRed: mainRedMap(),
+    heldStep: (task) => {
+      const step = heldTodoStep(task, store.getSettings().repositories[task.repository]);
+      return step === 'pr' || step === 'verify' ? { ...stepAgent(task, step), last: latestRun(task.id) } : null;
+    },
   });
 
   // Fail closed: a todo card whose family has no fresh quota reading is not claimed. When one is missing or stale this starts
@@ -1086,16 +1093,18 @@ export function createRunner(store, {
   const priorityOrder = (a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority);
   const previewDrain = () => {
     const tasks = store.list();
+    const { repositories } = store.getSettings();
     const limits = readConditions(store);
     const plan = quotaGuard(true);
     const projected = [];
     const unavailable = [];
     const active = activeRuns();
     const add = (task, action) => {
-      const role = task.heldFrom === 'pr' ? 'review' : task.heldFrom === 'verify' ? 'verify' : action;
+      const held = task.status === 'todo' ? heldTodoStep(task, repositories[task.repository]) : task.heldFrom;
+      const role = held === 'pr' ? 'review' : held === 'verify' ? 'verify' : action;
       const kind = role === 'review' ? 'reviewer' : role === 'verify' ? 'verifier' : 'coder';
       const round = action === 'rework' ? (latestRun(task.id)?.round ?? 1) + (reworkDue(task) ? 1 : 0) : 1;
-      const family = familyOf(kind === 'reviewer' ? reviewerPlan(task).model : kind === 'verifier' ? task.verificationModel : coderForRound(task, round).model);
+      const family = kind === 'coder' ? familyOf(coderForRound(task, round).model) : stepAgent(task, kind === 'reviewer' ? 'pr' : 'verify').family;
       const { id, title, repository, pullRequestNumber } = task;
       const target = kind === 'reviewer' ? { repository, pullRequestNumber, head: probes.prHead(repository, pullRequestNumber) } : undefined;
       if (target && !target.head) {
@@ -1118,7 +1127,8 @@ export function createRunner(store, {
       if (!candidate) break;
       const index = tasks.findIndex(t => t.id === candidate.id);
       if (!add(tasks[index], 'coding')) break;
-      tasks[index] = { ...tasks[index], status: 'explore' };
+      const task = tasks[index];
+      tasks[index] = { ...task, status: heldTodoStep(task, repositories[task.repository]) || 'explore' };
     }
     return { ...result, plan, skipped: [...unavailable, ...result.skipped] };
   };
@@ -1157,8 +1167,10 @@ export function createRunner(store, {
       if (action === 'verify') attempt(action, list, verify, result.verifies);
       if (action === 'rework') attempt(action, list, run, result.reworks);
     }
+    // A confirmed run claims from its plan only: a card outside it never takes the turn of a planned one.
+    const planned = (id) => approved?.find(p => p.id === id && p.action === 'coding');
     for (let guard = 0; guard < 50; guard++) {
-      let ev = evaluate();
+      let ev = evaluate(approved && store.list().filter((t) => t.status !== 'todo' || planned(t.id)));
       if (!approved && !ev.candidate && !result.diskClean && ev.blockers.some((b) => b.reason === 'DISK-LOW')) {
         const cleaned = maybeCleanDisk(now);
         if (cleaned) {
@@ -1172,9 +1184,7 @@ export function createRunner(store, {
         break;
       }
       try {
-        const item = approved?.find(p => p.id === ev.candidate.id && p.action === 'coding');
-        if (approved && !item) break;
-        if (!run(ev.candidate.id, item?.target)) break;
+        if (!run(ev.candidate.id, planned(ev.candidate.id)?.target)) break;
         result.started.push(ev.candidate.id);
         spendClaim(store);
       } catch (err) {
